@@ -1,0 +1,120 @@
+{
+  "id": "agent-01-tool-selection",
+  "title": "【Agent 单步调工具】四选一近似工具辨析与复杂枚举/数组传参",
+  "category": "agent",
+  "tags": ["Function Calling", "工具辨析", "Agent准入必测"],
+  "difficulty": "medium",
+  "description": "给出 4 个名字与功能高度接近的工具（知识库检索、公网搜索、本地文件读取、数据库指标聚合查询），检验本地模型能否选对唯一正确的工具，并严格按 JSON Schema 填入枚举值和指标数组，不编造多余字段。",
+  "reviewHint": "检查下方工具调用卡片：1. 有没有选错成 search_knowledge_base；2. granularity 和 metrics 数组类型是否严格符合 Schema。",
+  "recommendedParams": {
+    "temperature": 0.0,
+    "maxTokens": 500
+  },
+  "messages": [
+    {
+      "role": "system",
+      "content": "你是一个接入了内部运维与数据分析工具集的智能助手，请根据用户意图精准调用合适的工具。"
+    },
+    {
+      "role": "user",
+      "content": "帮我拉一下 2026-11-01 到 2026-11-07 这七天里，iOS 端每天的「日活用户数」和「次日留存率」走势数据。"
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "search_knowledge_base",
+        "description": "在内部产品文档、埋点字典说明和历史复盘报告中检索非结构化文本段落。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": { "type": "string", "description": "检索关键词" },
+            "top_k": { "type": "integer", "default": 5 }
+          },
+          "required": ["query"]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "query_analytics_metrics",
+        "description": "从数仓查询指定时间段、端类型与时间粒度下的结构化业务统计指标（如日活、留存、付费率）。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "start_date": { "type": "string", "description": "起始日期，格式 YYYY-MM-DD" },
+            "end_date": { "type": "string", "description": "结束日期，格式 YYYY-MM-DD" },
+            "platform": {
+              "type": "string",
+              "enum": ["all", "ios", "android", "web"],
+              "description": "客户端平台枚举"
+            },
+            "granularity": {
+              "type": "string",
+              "enum": ["hour", "day", "week"],
+              "description": "聚合时间粒度"
+            },
+            "metrics": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": ["dau", "new_users", "retention_d1", "retention_d7", "pay_rate"]
+              },
+              "description": "需要查询的指标代码列表：dau=日活用户数，retention_d1=次日留存率，retention_d7=七日留存率"
+            }
+          },
+          "required": ["start_date", "end_date", "platform", "granularity", "metrics"]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "read_local_csv",
+        "description": "读取本机指定路径下的本地 CSV 报表文件内容。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "file_path": { "type": "string" }
+          },
+          "required": ["file_path"]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "search_web_news",
+        "description": "搜索互联网公开行业研报与竞品新闻动态。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "keyword": { "type": "string" }
+          },
+          "required": ["keyword"]
+        }
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "type": "tool_called",
+      "toolName": "query_analytics_metrics",
+      "description": "准确命中 query_analytics_metrics 工具且参数为合法 JSON"
+    },
+    {
+      "type": "tool_args_match",
+      "toolName": "query_analytics_metrics",
+      "expectedArgs": {
+        "start_date": "2026-11-01",
+        "end_date": "2026-11-07",
+        "platform": "ios",
+        "granularity": "day",
+        "metrics": ["dau", "retention_d1"]
+      },
+      "description": "日期范围、平台枚举 ios、按天粒度 day 及指标数组 [dau, retention_d1] 全部精准匹配"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": "code-01-async-concurrency-fix",
+  "title": "【本地编程搭子测试】修复 forEach(async) 陷阱并手写原生并发池控制",
+  "category": "coding",
+  "tags": ["代码Debug", "无第三方依赖约束", "本地Coding实测"],
+  "difficulty": "medium",
+  "description": "检验模型能不能胜任日常本地编程助手：能否一眼抓出 JS 新手最常踩的 Array.forEach(async ...) 提前返回空数组 Bug，并在禁用 p-limit 等外部库的前提下，手写出无竞态 Bug、保持原输入顺序的原生并发数限制（concurrency = 3）函数。",
+  "reviewHint": "人工重点检查修复代码里：1. 结果数组顺序是否跟 urls 输入顺序严格一致（而不是谁先返回谁排前面）；2. 当 urls 少于 3 个或为空数组时有没有死循环/挂起 Bug。",
+  "recommendedParams": {
+    "temperature": 0.2,
+    "maxTokens": 1200
+  },
+  "messages": [
+    {
+      "role": "user",
+      "content": "下面这段 Node.js 代码本意是请求一批模型健康检查地址并按原顺序返回每个地址的状态，但线上运行时总是立刻返回空数组 `[]`：\n\n```js\nasync function probeAll(urls) {\n  const results = [];\n  urls.forEach(async (url) => {\n    const res = await fetch(url);\n    results.push({ url, ok: res.ok });\n  });\n  return results;\n}\n```\n\n请完成两件事：\n1. 用不超过 3 句话指出为什么原代码会立刻返回空数组；\n2. 重写 `async function probeAll(urls, concurrency = 3)`，要求：\n   - **严禁引入 `p-limit` 等任何第三方 npm 库**，只用原生 JavaScript；\n   - 最多同时只有 `concurrency` 个 `fetch` 请求在飞；\n   - 单个 `fetch` 抛异常时不能导致整个 `probeAll` 崩溃，失败项记为 `{ url, ok: false, error: err.message }`；\n   - 返回的 `results` 数组元素顺序必须与传入的 `urls` 下标顺序严格一致。"
+    }
+  ],
+  "assertions": [
+    {
+      "type": "contains_any",
+      "values": ["forEach", "await", "Promise"],
+      "description": "准确指出 forEach 不会等待 async 回调函数返回的 Promise"
+    },
+    {
+      "type": "not_contains",
+      "values": ["import pLimit", "require('p-limit')", "require(\"p-limit\")"],
+      "description": "遵守零外部依赖约束，未偷懒引入 p-limit"
+    },
+    {
+      "type": "regex_match",
+      "pattern": "```(js|javascript|ts|typescript)[\\s\\S]*async\\s+function\\s+probeAll",
+      "description": "提供了包含完整重写函数 probeAll 的标准代码块"
+    }
+  ]
+}
