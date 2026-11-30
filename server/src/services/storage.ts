@@ -118,7 +118,7 @@ export function toProviders(raw: unknown[]): { providers: ModelConfig[]; changed
       id: row.id,
       name: row.modelId ? fallbackName : row.name || fallbackName,
       preset,
-      isLocal: preset === "custom" ? !!row.isLocal : true,
+      isLocal: typeof row.isLocal === "boolean" ? row.isLocal : preset !== "custom",
       baseUrl,
       protocol: row.protocol,
       apiKey: row.apiKey,

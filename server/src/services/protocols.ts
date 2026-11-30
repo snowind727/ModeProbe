@@ -96,6 +96,15 @@ function dataUrlOf(att: RunAttachment): string {
   return `data:${att.mimeType || "application/octet-stream"};base64,${att.base64}`;
 }
 
+function isDeepSeekBase(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === "api.deepseek.com" || host.endsWith(".deepseek.com");
+  } catch {
+    return /deepseek\.com/i.test(baseUrl);
+  }
+}
+
 export function buildChatRequest(input: {
   protocol: ApiProtocol;
   baseUrl: string;
@@ -115,6 +124,7 @@ export function buildChatRequest(input: {
   const headers = protocolHeaders(protocol, input.apiKey);
   const maxTokens = input.maxTokens ?? 1024;
   const attachments = input.attachments?.length ? input.attachments : undefined;
+  const deepseek = isDeepSeekBase(input.baseUrl);
 
   if (protocol === "openai-completions") {
     const attachAt = attachments ? lastUserIndex(input.messages) : -1;
@@ -136,7 +146,12 @@ export function buildChatRequest(input: {
     if (typeof input.temperature === "number") body.temperature = input.temperature;
     body.max_tokens = maxTokens;
     if (input.includeUsage && input.stream) body.stream_options = { include_usage: true };
-    if (!input.reasoningOff && input.reasoningEffort) body.reasoning_effort = input.reasoningEffort;
+    if (input.reasoningOff) {
+      if (deepseek) body.thinking = { type: "disabled" };
+    } else if (input.reasoningEffort) {
+      if (deepseek) body.thinking = { type: "enabled" };
+      body.reasoning_effort = input.reasoningEffort;
+    }
     return { url, headers, body };
   }
 
@@ -159,7 +174,11 @@ export function buildChatRequest(input: {
       max_output_tokens: maxTokens,
     };
     if (typeof input.temperature === "number") body.temperature = input.temperature;
-    if (!input.reasoningOff && input.reasoningEffort) body.reasoning = { effort: input.reasoningEffort };
+    if (input.reasoningOff) {
+      if (deepseek) body.reasoning = { effort: "none" };
+    } else if (input.reasoningEffort) {
+      body.reasoning = { effort: input.reasoningEffort };
+    }
     return { url, headers, body };
   }
 

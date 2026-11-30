@@ -16,10 +16,29 @@ interface Draft {
   name: string;
   protocol: ApiProtocol | "";
   isLocal: boolean;
+  isLocalManual?: boolean;
   baseUrl: string;
   apiKey: string;
   models: DiscoveredModel[];
   hasApiKey?: boolean;
+}
+
+function detectLocalBaseUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0" || host === "::1" || host.endsWith(".local")) {
+      return true;
+    }
+    if (/^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) {
+      return true;
+    }
+    return false;
+  } catch {
+    return /^(https?:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])([:/]|$)/i.test(trimmed);
+  }
 }
 
 const emptyDraft = (): Draft => ({
@@ -28,6 +47,7 @@ const emptyDraft = (): Draft => ({
   name: "",
   protocol: "",
   isLocal: false,
+  isLocalManual: false,
   baseUrl: "",
   apiKey: "",
   models: [],
@@ -109,7 +129,7 @@ export function ModelsPage({ models, onChanged }: Props) {
         name: draft.name.trim(),
         preset: "custom",
         protocol: draft.protocol,
-        isLocal: /^(https?:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0)([:/]|$)/i.test(draft.baseUrl.trim()),
+        isLocal: draft.isLocal,
         baseUrl: draft.baseUrl.trim(),
         apiKey: draft.apiKey,
         models: draft.models.map((item) => ({
@@ -144,7 +164,19 @@ export function ModelsPage({ models, onChanged }: Props) {
           </label>
           <label className="mt-4 block text-sm text-fg">
             API 地址
-            <input value={draft.baseUrl} onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })} placeholder={draft.protocol === "anthropic-messages" ? "https://gateway.example" : draft.protocol === "gemini" ? "https://gateway.example/v1beta" : "https://gateway.example/v1"} className={inputCls} />
+            <input
+              value={draft.baseUrl}
+              onChange={(event) => {
+                const nextUrl = event.target.value;
+                setDraft({
+                  ...draft,
+                  baseUrl: nextUrl,
+                  isLocal: draft.isLocalManual ? draft.isLocal : detectLocalBaseUrl(nextUrl),
+                });
+              }}
+              placeholder={draft.protocol === "anthropic-messages" ? "https://gateway.example" : draft.protocol === "gemini" ? "https://gateway.example/v1beta" : "https://gateway.example/v1"}
+              className={inputCls}
+            />
           </label>
           <label className="mt-4 block text-sm text-fg">
             API 协议
@@ -157,6 +189,32 @@ export function ModelsPage({ models, onChanged }: Props) {
             API 密钥
             <input value={draft.apiKey} onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })} placeholder={draft.hasApiKey ? "已保存密钥，留空则不修改" : "输入 API 密钥"} className={inputCls} />
           </label>
+          <div className="mt-4">
+            <div className="inline-flex rounded-lg border border-line bg-surface/60 p-0.5 text-xs dark:bg-ink">
+              <button
+                type="button"
+                onClick={() => setDraft({ ...draft, isLocal: true, isLocalManual: true })}
+                className={`rounded-md px-3 py-1 transition-colors ${
+                  draft.isLocal
+                    ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/[0.12] dark:text-white dark:shadow-none"
+                    : "text-fg-muted hover:text-fg-strong"
+                }`}
+              >
+                本地
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraft({ ...draft, isLocal: false, isLocalManual: true })}
+                className={`rounded-md px-3 py-1 transition-colors ${
+                  !draft.isLocal
+                    ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/[0.12] dark:text-white dark:shadow-none"
+                    : "text-fg-muted hover:text-fg-strong"
+                }`}
+              >
+                云端
+              </button>
+            </div>
+          </div>
           <div className="mt-5 flex items-center justify-between">
             <span className="text-sm text-fg">模型目录</span>
             <button type="button" onClick={() => void fetchCatalog()} disabled={busy || !draft.baseUrl} className="text-sm text-accent-text hover:underline disabled:opacity-40">

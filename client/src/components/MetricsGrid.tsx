@@ -54,14 +54,17 @@ export function MetricsGrid({
   const decode = splitSpeed(metrics?.decodeTokensPerSec, estimated, 1);
   const prefill = splitSpeed(metrics?.prefillTokensPerSec, estimated, 0);
   const total = splitMs(metrics?.totalMs);
-  const memory = isLocal
-    ? splitMemoryDelta(metrics?.processMemoryDeltaMb)
-    : { num: "—", unit: "" };
+  const showMemory = !!isLocal;
+  const memory = showMemory ? splitMemoryDelta(metrics?.processMemoryDeltaMb) : null;
 
   return (
     <div
       className={`grid gap-2.5 ${
-        compact ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-6"
+        compact
+          ? "grid-cols-2 sm:grid-cols-3"
+          : showMemory
+            ? "grid-cols-2 sm:grid-cols-3 lg:grid-cols-6"
+            : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"
       }`}
     >
       <KpiTile
@@ -93,12 +96,14 @@ export function MetricsGrid({
         unit={total.unit}
       />
       <TokenTile metrics={metrics} />
-      <KpiTile
-        icon={<MemoryStick size={12} />}
-        label="内存增量"
-        num={memory.num}
-        unit={memory.unit}
-      />
+      {memory && (
+        <KpiTile
+          icon={<MemoryStick size={12} />}
+          label="内存增量"
+          num={memory.num}
+          unit={memory.unit}
+        />
+      )}
     </div>
   );
 }

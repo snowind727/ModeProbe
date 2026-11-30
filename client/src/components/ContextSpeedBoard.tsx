@@ -131,16 +131,23 @@ export function ContextSpeedBoard({
     return map;
   }, [lengths, isDocumentMode, modelIds, lookup]);
 
+  const hasLocalModel = useMemo(() => modelMeta.some((model) => model.isLocal), [modelMeta]);
+  const visibleTabs = useMemo(
+    () => (hasLocalModel ? METRIC_TABS : METRIC_TABS.filter((item) => item.id !== "memory")),
+    [hasLocalModel],
+  );
+  const activeTab: MetricTab = !hasLocalModel && tab === "memory" ? "decode" : tab;
+
   const series = useMemo(
     () =>
       modelMeta.map((model) => ({
         ...model,
         points: lengths.map((length) => ({
           length,
-          value: extractMetric(lookup.get(`${length}::${model.id}`), tab),
+          value: extractMetric(lookup.get(`${length}::${model.id}`), activeTab),
         })),
       })),
-    [modelMeta, lengths, lookup, tab],
+    [modelMeta, lengths, lookup, activeTab],
   );
 
   const allValues = series.flatMap((s) => s.points.map((p) => p.value)).filter((v): v is number => v != null && Number.isFinite(v));
@@ -162,10 +169,10 @@ export function ContextSpeedBoard({
 
   const yTicks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => ({
     y: padT + plotH * (1 - ratio),
-    label: formatAxisValue(maxY * ratio, tab),
+    label: formatAxisValue(maxY * ratio, activeTab),
   }));
 
-  const currentTab = METRIC_TABS.find((item) => item.id === tab)!;
+  const currentTab = visibleTabs.find((item) => item.id === activeTab) ?? visibleTabs[0];
 
   return (
     <div className="space-y-4">
@@ -227,13 +234,13 @@ export function ContextSpeedBoard({
       <section className="rounded-2xl border border-line bg-panel p-5 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex flex-wrap rounded-xl border border-line bg-surface p-0.5 text-xs dark:border-white/[0.06] dark:bg-ink/80">
-            {METRIC_TABS.map((item) => (
+            {visibleTabs.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
                 className={`rounded-lg px-3 py-1.5 transition-colors ${
-                  tab === item.id
+                  activeTab === item.id
                     ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
                     : "text-fg-muted hover:text-fg-strong"
                 }`}
@@ -256,7 +263,7 @@ export function ContextSpeedBoard({
         <div className="mt-4">
           {allValues.length === 0 ? (
             <div className="flex h-48 items-center justify-center rounded-xl border border-dashed border-line bg-surface/40 text-xs text-fg-faint">
-              {tab === "memory"
+              {activeTab === "memory"
                 ? "等待本地推理内存增量数据（云端模型不采集本机内存）"
                 : `等待 ${currentTab.label} 数据生成…`}
             </div>
@@ -324,7 +331,7 @@ export function ContextSpeedBoard({
                           textAnchor="middle"
                           className="fill-fg-strong font-mono text-[10px]"
                         >
-                          {formatPointValue(pt.value, tab)}
+                          {formatPointValue(pt.value, activeTab)}
                         </text>
                       </g>
                     ))}
