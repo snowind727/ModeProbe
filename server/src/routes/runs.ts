@@ -1,0 +1,528 @@
+import type { Request, Response } from "express";
+import { Router } from "express";
+import { DEFAULT_CONTEXT_LENGTHS } from "../../../shared/constants";
+import type { CaseModelRunResult, InferenceEngine, ModelConfig, RunAttachment, RunRecord, RunStreamEvent, StartRunRequest, TestCase } from "../../../shared/types";
+import { buildContextMessages } from "../services/contextPrompt";
+import { averageMetrics, isAbortError, runChat, warmupModel } from "../services/llmRunner";
+import { executePlan } from "../services/scheduler";
+import {
+  HttpError,
+  clearRuns,
+  deleteRun,
+  deleteRuns,
+  findCase,
+  getRun,
+  listRuns,
+  readModels,
+  saveRun,
+} from "../services/storage";
+
+interface RunStep {
+  stepKey: string;
+  testCase: TestCase;
+  contextLength?: number;
+}
+
+const activeRuns = new Map<string, Map<string, AbortController>>();
+
+function pickNumber(values: Array<number | undefined>): number | undefined {
+  for (const value of values) {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+  }
+  return undefined;
+}
+
+function send(res: Response, event: RunStreamEvent) {
+  if (res.writableEnded) return;
+  res.write(`data: ${JSON.stringify(event)}\n\n`);
+}
+
+function stepKeyOf(caseId: string, contextLength?: number): string {
+  return contextLength != null ? `${caseId}@${contextLength}` : caseId;
+}
+
+function cellKeyOf(stepKey: string, modelId: string): string {
+  return `${stepKey}::${modelId}`;
+}
+
+function emptyResult(testCase: TestCase, modelId: string, modelName: string, contextLength?: number): CaseModelRunResult {
+  return {
+    caseId: testCase.id,
+    contextLength,
+    modelId,
+    modelName,
+    status: "pending",
+    thinkingText: "",
+    answerText: "",
+    rawContent: "",
+  };
+}
+
+function sanitizeLengths(input: unknown): number[] | undefined {
+  if (!Array.isArray(input) || !input.length) return undefined;
+  const list = [...new Set(
+    input
+      .map((item) => Math.round(Number(item)))
+      .filter((num) => Number.isFinite(num) && num >= 256 && num <= 262144),
+  )].sort((a, b) => a - b);
+  return list.length ? list : undefined;
+}
+
+function sanitizeAttachments(input: unknown): RunAttachment[] | undefined {
+  if (!Array.isArray(input) || !input.length) return undefined;
+  const list: RunAttachment[] = [];
+  for (const raw of input.slice(0, 10)) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Partial<RunAttachment>;
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    const base64 = typeof item.base64 === "string" ? item.base64.replace(/^data:[^;]+;base64,/, "").trim() : "";
+    if (!name || !base64) continue;
+    const mimeType = typeof item.mimeType === "string" && item.mimeType.trim() ? item.mimeType.trim() : "application/octet-stream";
+    const size = typeof item.size === "number" && Number.isFinite(item.size) ? Math.max(0, Math.round(item.size)) : 0;
+    list.push({ name, mimeType, size, base64 });
+  }
+  return list.length ? list : undefined;
+}
+
+function buildDocumentMessages(messages: TestCase["messages"]): TestCase["messages"] {
+  const docPrompt = "请直接根据附带的文档内容，给出 200～500 字的中文总结分析，不做其他多余说明。";
+  const hasPlaceholder = messages.some((msg) => msg.content.includes("{{CONTEXT}}"));
+  if (!hasPlaceholder) return messages;
+  return messages.map((msg) =>
+    msg.content.includes("{{CONTEXT}}") ? { ...msg, content: docPrompt } : msg,
+  );
+}
+
+async function handleStream(req: Request, res: Response) {
+  const body = req.body as Partial<StartRunRequest>;
+  const caseIds = Array.isArray(body.caseIds) ? body.caseIds.map(String) : [];
+  const modelIds = Array.isArray(body.modelIds) ? body.modelIds.map(String) : [];
+  const targets = Array.isArray(body.targets) ? body.targets : [];
+  const overrideLengths = sanitizeLengths(body.contextLengths);
+  const attachments = sanitizeAttachments(body.attachments);
+  const hasAttachments = !!(attachments && attachments.length > 0);
+  const executionMode =
+    body.executionMode === "sequential"
+      ? "sequential"
+      : body.executionMode === "parallel"
+        ? "parallel"
+        : body.executionMode === "manual"
+          ? "manual"
+          : null;
+  const repeatCount = body.repeatCount === 3 ? 3 : body.repeatCount === 1 ? 1 : null;
+  if (!executionMode || !repeatCount) throw new HttpError(400, "运行参数不合法");
+  if (!caseIds.length) throw new HttpError(400, "请至少选择一个用例");
+
+  const allModels = await readModels();
+  const efforts = new Map<string, string>();
+  const reasoningOff = new Map<string, boolean>();
+  const engines = new Map<string, InferenceEngine | undefined>();
+  let models: ModelConfig[];
+  if (targets.length) {
+    if (targets.length > 4) throw new HttpError(400, "同屏最多对比 4 个模型");
+    models = targets.map((target) => {
+      const provider = allModels.find((item) => item.id === target.providerId);
+      if (!provider) throw new HttpError(404, `提供商不存在: ${target.providerId}`);
+      if (!target.modelId) throw new HttpError(400, "请选择模型");
+      const catalog = provider.models?.find((item) => item.id === target.modelId);
+      const level = catalog?.reasoningEfforts?.find((item) => item.level === target.reasoningEffort);
+      const key = `${provider.id}::${target.modelId}${target.reasoningEffort ? `::${target.reasoningEffort}` : ""}`;
+      const off = target.reasoningEffort === "off" || level?.level === "off";
+      if (off) reasoningOff.set(key, true);
+      else if (level?.apiValue || target.reasoningEffort) efforts.set(key, level?.apiValue || target.reasoningEffort || "");
+      if (catalog?.engine) engines.set(key, catalog.engine);
+      return {
+        ...provider,
+        id: key,
+        protocol: provider.protocol ?? "openai-completions",
+        modelId: target.modelId,
+        name: target.label || `${provider.name} · ${target.modelId}`,
+        defaultParams: {
+          ...provider.defaultParams,
+          maxTokens: catalog?.maxTokens ?? provider.defaultParams?.maxTokens,
+        },
+      };
+    });
+  } else if (modelIds.length) {
+    if (modelIds.length > 4) throw new HttpError(400, "同屏最多对比 4 个模型");
+    models = modelIds.map((id) => {
+      const found = allModels.find((item) => item.id === id);
+      if (!found) throw new HttpError(404, `模型不存在: ${id}`);
+      if (!found.modelId) throw new HttpError(400, "这个提供商还没有选定模型");
+      return found;
+    });
+  } else {
+    throw new HttpError(400, "请至少选择一个模型");
+  }
+
+  const cases: TestCase[] = [];
+  for (const id of caseIds) {
+    const found = await findCase(id);
+    if (!found) throw new HttpError(404, `用例不存在: ${id}`);
+    cases.push(found);
+  }
+
+  const steps: RunStep[] = [];
+  const resolvedCaseLengths = new Map<string, number[]>();
+  for (const testCase of cases) {
+    if (testCase.kind === "context-speed") {
+      if (hasAttachments) {
+        steps.push({ stepKey: stepKeyOf(testCase.id), testCase });
+      } else {
+        const lengths = overrideLengths ?? testCase.contextLengths ?? DEFAULT_CONTEXT_LENGTHS;
+        resolvedCaseLengths.set(testCase.id, lengths);
+        for (const length of lengths) {
+          steps.push({ stepKey: stepKeyOf(testCase.id, length), testCase, contextLength: length });
+        }
+      }
+    } else {
+      steps.push({ stepKey: stepKeyOf(testCase.id), testCase });
+    }
+  }
+  const stepByKey = new Map(steps.map((step) => [step.stepKey, step]));
+
+  const runId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const request: StartRunRequest = {
+    caseIds,
+    modelIds: models.map((model) => model.id),
+    targets: targets.length ? targets : undefined,
+    contextLengths: overrideLengths,
+    executionMode,
+    warmup: !!body.warmup,
+    repeatCount,
+    overrideParams: body.overrideParams,
+  };
+
+  const results = new Map<string, CaseModelRunResult>();
+  for (const step of steps) {
+    for (const model of models) {
+      results.set(cellKeyOf(step.stepKey, model.id), emptyResult(step.testCase, model.id, model.name, step.contextLength));
+    }
+  }
+
+  res.status(200);
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  req.socket?.setNoDelay(true);
+  res.flushHeaders();
+
+  const abort = new AbortController();
+  const keepalive = setInterval(() => {
+    if (!res.writableEnded) res.write(": keepalive\n\n");
+  }, 15_000);
+  const stop = () => {
+    clearInterval(keepalive);
+    if (!res.writableEnded) abort.abort();
+  };
+  req.on("aborted", stop);
+  res.on("close", stop);
+
+  send(res, { type: "hello", runId });
+  let fatal: string | undefined;
+  const warmupFailed = new Set<string>();
+  const stoppedModels = new Set<string>();
+  const modelAborts = new Map<string, AbortController>(models.map((model) => [model.id, new AbortController()]));
+  activeRuns.set(runId, modelAborts);
+  const signalForModel = (modelId: string) => {
+    const controller = modelAborts.get(modelId);
+    return controller ? AbortSignal.any([abort.signal, controller.signal]) : abort.signal;
+  };
+
+  try {
+    await executePlan({
+      mode: executionMode === "parallel" ? "parallel" : "sequential",
+      warmup: !!body.warmup,
+      modelIds: models.map((model) => model.id),
+      caseIds: steps.map((step) => step.stepKey),
+      signal: abort.signal,
+      onWarmup: async (modelId) => {
+        if (stoppedModels.has(modelId)) return;
+        const model = models.find((item) => item.id === modelId)!;
+        for (const step of steps) {
+          const cell = results.get(cellKeyOf(step.stepKey, modelId))!;
+          cell.status = "warming_up";
+          send(res, {
+            type: "status",
+            caseId: step.testCase.id,
+            contextLength: step.contextLength,
+            modelId,
+            modelName: model.name,
+            status: "warming_up",
+          });
+        }
+        try {
+          await warmupModel(model, signalForModel(modelId));
+        } catch (err) {
+          if (abort.signal.aborted) throw err;
+          if (modelAborts.get(modelId)?.signal.aborted || isAbortError(err)) {
+            stoppedModels.add(modelId);
+            for (const step of steps) {
+              const cell = results.get(cellKeyOf(step.stepKey, modelId))!;
+              cell.status = "aborted";
+              results.set(cellKeyOf(step.stepKey, modelId), { ...cell });
+              send(res, {
+                type: "status",
+                caseId: step.testCase.id,
+                contextLength: step.contextLength,
+                modelId,
+                modelName: model.name,
+                status: "aborted",
+              });
+            }
+            return;
+          }
+          const message = err instanceof Error ? err.message : String(err);
+          warmupFailed.add(modelId);
+          for (const step of steps) {
+            const cell = results.get(cellKeyOf(step.stepKey, modelId))!;
+            cell.status = "error";
+            cell.errorMessage = message;
+            send(res, {
+              type: "status",
+              caseId: step.testCase.id,
+              contextLength: step.contextLength,
+              modelId,
+              modelName: model.name,
+              status: "error",
+              errorMessage: message,
+            });
+          }
+        }
+      },
+      onCell: async (modelId, stepKey) => {
+        if (warmupFailed.has(modelId) || stoppedModels.has(modelId)) return;
+        const model = models.find((item) => item.id === modelId)!;
+        const step = stepByKey.get(stepKey)!;
+        const { testCase, contextLength } = step;
+        const cell = results.get(cellKeyOf(stepKey, modelId))!;
+        const temperature = pickNumber([
+          body.overrideParams?.temperature,
+          model.defaultParams?.temperature,
+        ]);
+        const maxTokens = pickNumber([
+          body.overrideParams?.maxTokens,
+          testCase.maxTokens,
+          model.defaultParams?.maxTokens,
+        ]);
+        const repeats = [];
+        let last: Awaited<ReturnType<typeof runChat>> | null = null;
+        const modelSignal = signalForModel(modelId);
+        try {
+          for (let attempt = 1; attempt <= repeatCount; attempt += 1) {
+            if (abort.signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+            if (modelAborts.get(modelId)?.signal.aborted) {
+              stoppedModels.add(modelId);
+              return;
+            }
+            cell.status = "running";
+            cell.thinkingText = "";
+            cell.answerText = "";
+            cell.rawContent = "";
+            cell.errorMessage = undefined;
+            send(res, { type: "clear", caseId: testCase.id, contextLength, modelId });
+            send(res, {
+              type: "status",
+              caseId: testCase.id,
+              contextLength,
+              modelId,
+              modelName: model.name,
+              status: "running",
+              attempt,
+              repeatCount,
+            });
+            const messages =
+              testCase.kind === "context-speed"
+                ? hasAttachments
+                  ? buildDocumentMessages(testCase.messages)
+                  : contextLength
+                    ? buildContextMessages(testCase.messages, contextLength)
+                    : testCase.messages
+                : testCase.messages;
+            last = await runChat({
+              model,
+              messages,
+              attachments: hasAttachments ? attachments : undefined,
+              temperature,
+              maxTokens,
+              reasoningEffort: efforts.get(model.id),
+              reasoningOff: reasoningOff.get(model.id),
+              timeoutSec: model.defaultParams?.timeoutSec ?? 0,
+              signal: modelSignal,
+              returnPartialOnAbort: true,
+              onFirstToken: (ttftMs) => {
+                send(res, { type: "ttft", caseId: testCase.id, contextLength, modelId, ttftMs });
+              },
+              onDelta: (delta) => {
+                if (delta.thinking) {
+                  cell.thinkingText += delta.thinking;
+                  send(res, { type: "delta", caseId: testCase.id, contextLength, modelId, channel: "thinking", text: delta.thinking });
+                }
+                if (delta.answer) {
+                  cell.answerText += delta.answer;
+                  send(res, { type: "delta", caseId: testCase.id, contextLength, modelId, channel: "answer", text: delta.answer });
+                }
+              },
+            });
+            repeats.push(last.metrics);
+            if (last.aborted) {
+              stoppedModels.add(modelId);
+              const stoppedResult: CaseModelRunResult = {
+                ...cell,
+                status: "aborted",
+                errorMessage: undefined,
+                thinkingText: last.thinkingText,
+                answerText: last.answerText,
+                rawContent: last.rawContent,
+                metrics: averageMetrics(repeats),
+                repeatRuns: repeats.length > 1 ? repeats : undefined,
+              };
+              results.set(cellKeyOf(stepKey, modelId), stoppedResult);
+              send(res, { type: "result", result: stoppedResult });
+              if (abort.signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+              return;
+            }
+          }
+          if (!last) throw new Error("没有产生运行结果");
+          const finished: CaseModelRunResult = {
+            ...cell,
+            status: "completed",
+            thinkingText: last.thinkingText,
+            answerText: last.answerText,
+            rawContent: last.rawContent,
+            metrics: averageMetrics(repeats),
+            repeatRuns: repeatCount > 1 ? repeats : undefined,
+          };
+          results.set(cellKeyOf(stepKey, modelId), finished);
+          send(res, { type: "result", result: finished });
+        } catch (err) {
+          if (isAbortError(err) || abort.signal.aborted) {
+            cell.status = "aborted";
+            cell.errorMessage = "已停止";
+            results.set(cellKeyOf(stepKey, modelId), { ...cell });
+            send(res, {
+              type: "status",
+              caseId: testCase.id,
+              contextLength,
+              modelId,
+              modelName: model.name,
+              status: "aborted",
+              errorMessage: "已停止",
+            });
+            throw err;
+          }
+          cell.status = "error";
+          cell.errorMessage = err instanceof Error ? err.message : String(err);
+          results.set(cellKeyOf(stepKey, modelId), { ...cell });
+          send(res, {
+            type: "status",
+            caseId: testCase.id,
+            contextLength,
+            modelId,
+            modelName: model.name,
+            status: "error",
+            errorMessage: cell.errorMessage,
+          });
+        }
+      },
+    });
+  } catch (err) {
+    if (!isAbortError(err) && !abort.signal.aborted) {
+      fatal = err instanceof Error ? err.message : String(err);
+      send(res, { type: "fatal", message: fatal });
+    }
+  } finally {
+    activeRuns.delete(runId);
+  }
+
+  const list = [...results.values()];
+  const aborted = abort.signal.aborted || list.some((item) => item.status === "aborted");
+  const status: RunRecord["status"] = aborted ? "aborted" : fatal || list.some((item) => item.status === "error") ? "error" : "completed";
+  const record: RunRecord = {
+    id: runId,
+    createdAt: new Date().toISOString(),
+    status,
+    request,
+    cases: cases.map((testCase) => ({
+      id: testCase.id,
+      title: testCase.title,
+      kind: testCase.kind,
+      renderMode: testCase.renderMode,
+      contextLengths: resolvedCaseLengths.get(testCase.id),
+      attachmentNames: hasAttachments ? attachments!.map((item) => item.name) : undefined,
+    })),
+    models: models.map((model) => ({ id: model.id, name: model.name, isLocal: model.isLocal, engine: engines.get(model.id) })),
+    results: list,
+  };
+  try {
+    await saveRun(record);
+  } catch (err) {
+    console.error("保存跑测记录失败", err);
+  }
+  clearInterval(keepalive);
+  send(res, { type: "done", runId, status });
+  if (!res.writableEnded) res.end();
+}
+
+export const runsRouter = Router();
+
+runsRouter.post("/stream", (req, res, next) => {
+  handleStream(req, res).catch(next);
+});
+
+runsRouter.post("/:id/stop-model", (req, res) => {
+  const modelId = typeof req.body?.modelId === "string" ? req.body.modelId : "";
+  const controllers = activeRuns.get(req.params.id);
+  const controller = modelId ? controllers?.get(modelId) : undefined;
+  if (controller) controller.abort();
+  res.json({ ok: !!controller });
+});
+
+runsRouter.get("/", async (_req, res, next) => {
+  try {
+    res.json(await listRuns());
+  } catch (err) {
+    next(err);
+  }
+});
+
+runsRouter.post("/batch-delete", async (req, res, next) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+    await deleteRuns(ids);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+runsRouter.delete("/", async (_req, res, next) => {
+  try {
+    await clearRuns();
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+runsRouter.get("/:id", async (req, res, next) => {
+  try {
+    const run = await getRun(req.params.id);
+    if (!run) throw new HttpError(404, "记录不存在");
+    res.json(run);
+  } catch (err) {
+    next(err);
+  }
+});
+
+runsRouter.delete("/:id", async (req, res, next) => {
+  try {
+    const run = await getRun(req.params.id);
+    if (!run) throw new HttpError(404, "记录不存在");
+    await deleteRun(req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});

@@ -1,0 +1,195 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  --mp-ink: 247 249 252;
+  --mp-sidebar: 255 255 255;
+  --mp-panel: 255 255 255;
+  --mp-panel2: 248 250 252;
+  --mp-popover: 255 255 255;
+  --mp-surface: 241 245 249;
+  --mp-line: 226 232 240;
+  --mp-accent: 14 165 233;
+  --mp-accent-hover: 2 132 199;
+  --mp-accent-fg: 255 255 255;
+  --mp-accent-text: 3 105 161;
+  --mp-fg-strong: 15 23 42;
+  --mp-fg: 51 65 85;
+  --mp-fg-muted: 100 116 139;
+  --mp-fg-faint: 148 163 184;
+  --mp-border-soft: rgba(15, 23, 42, 0.08);
+  --mp-hover-soft: rgba(15, 23, 42, 0.045);
+  --mp-active-soft: rgba(14, 165, 233, 0.1);
+  --mp-code-bg: rgba(15, 23, 42, 0.055);
+  --mp-pre-bg: #f1f5f9;
+  --mp-scroll-thumb: rgba(100, 116, 139, 0.25);
+  --mp-scroll-thumb-hover: rgba(100, 116, 139, 0.42);
+  --mp-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px rgba(15, 23, 42, 0.04);
+  --mp-shadow-popover: 0 10px 30px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
+  --mp-logo-body: #25323e;
+  --mp-logo-cheek: transparent;
+  --mp-logo-eye: #25323e;
+  --mp-logo-beak-top: #ff563f;
+  --mp-logo-beak-bottom: #dc3626;
+  --mp-brand-probe: #0284c7;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --mp-ink: 11 15 23;
+  --mp-sidebar: 13 18 29;
+  --mp-panel: 18 24 38;
+  --mp-panel2: 15 21 34;
+  --mp-popover: 14 20 32;
+  --mp-surface: 15 21 34;
+  --mp-line: 36 48 68;
+  --mp-accent: 34 211 238;
+  --mp-accent-hover: 103 232 249;
+  --mp-accent-fg: 11 15 23;
+  --mp-accent-text: 103 232 249;
+  --mp-fg-strong: 255 255 255;
+  --mp-fg: 226 232 240;
+  --mp-fg-muted: 148 163 184;
+  --mp-fg-faint: 100 116 139;
+  --mp-border-soft: rgba(255, 255, 255, 0.06);
+  --mp-hover-soft: rgba(255, 255, 255, 0.05);
+  --mp-active-soft: rgba(255, 255, 255, 0.08);
+  --mp-code-bg: rgba(255, 255, 255, 0.06);
+  --mp-pre-bg: #0b0f17;
+  --mp-scroll-thumb: rgba(148, 163, 184, 0.22);
+  --mp-scroll-thumb-hover: rgba(148, 163, 184, 0.36);
+  --mp-shadow-card: 0 10px 30px rgba(0, 0, 0, 0.28);
+  --mp-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --mp-logo-body: #647b96;
+  --mp-logo-cheek: #cbd5e1;
+  --mp-logo-eye: #0f172a;
+  --mp-logo-beak-top: #ff7a66;
+  --mp-logo-beak-bottom: #f04838;
+  --mp-brand-probe: #38bdf8;
+}
+
+.mp-brand-wordmark {
+  font-family: "Plus Jakarta Sans", "Avenir Next", "SF Pro Display", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: rgb(var(--mp-ink));
+  color: rgb(var(--mp-fg));
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--mp-scroll-thumb);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--mp-scroll-thumb-hover);
+}
+
+.md-body {
+  font-size: 14px;
+  line-height: 1.75;
+  word-break: break-word;
+  color: rgb(var(--mp-fg));
+}
+
+.md-body > :first-child {
+  margin-top: 0;
+}
+
+.md-body > :last-child {
+  margin-bottom: 0;
+}
+
+.md-body p,
+.md-body ul,
+.md-body ol,
+.md-body pre,
+.md-body blockquote,
+.md-body table {
+  margin: 0.6em 0;
+}
+
+.md-body h1,
+.md-body h2,
+.md-body h3 {
+  margin: 0.9em 0 0.4em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: rgb(var(--mp-fg-strong));
+}
+
+.md-body code {
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: 0.86em;
+  background: var(--mp-code-bg);
+  padding: 0.12em 0.38em;
+  border-radius: 5px;
+}
+
+.md-body pre {
+  background: var(--mp-pre-bg);
+  border: 1px solid var(--mp-border-soft);
+  border-radius: 10px;
+  padding: 12px 14px;
+  overflow: auto;
+}
+
+.md-body pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.md-body table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.md-body th,
+.md-body td {
+  border: 1px solid var(--mp-border-soft);
+  padding: 6px 10px;
+}
+
+.md-body a {
+  color: rgb(var(--mp-accent-text));
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+.dot-live {
+  animation: pulse-dot 1.1s ease-in-out infinite;
+}

@@ -1,0 +1,3 @@
+- insert:
+    - id: model-probe
+      name: '@local/dsh-model-probe'

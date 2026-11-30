@@ -188,10 +188,6 @@ export interface TestCase {
   builtin?: boolean;        // 服务端读取 cases/builtin/ 时注入 true，读取 cases/custom/ 注入 false
   description: string;
   reviewHint: string;
-  recommendedParams?: {
-    temperature?: number;
-    maxTokens?: number;
-  };
   messages: Array<{
     role: "system" | "user" | "assistant";
     content: string;

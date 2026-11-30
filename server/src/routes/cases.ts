@@ -1,0 +1,165 @@
+import { Router } from "express";
+import { DEFAULT_CONTEXT_LENGTHS } from "../../../shared/constants";
+import type { CaseKind, TestCase, VisualRenderMode } from "../../../shared/types";
+import {
+  HttpError,
+  builtinCaseExists,
+  customCaseExists,
+  deleteCustomCase,
+  findCase,
+  readCases,
+  writeBuiltinCase,
+  writeCaseOrder,
+  writeCustomCase,
+} from "../services/storage";
+
+const KINDS = new Set<CaseKind>(["context-speed", "visual", "text"]);
+const RENDER_MODES = new Set<VisualRenderMode>(["svg", "html"]);
+
+function normalizeContextLengths(value: unknown): number[] {
+  if (!Array.isArray(value)) return [...DEFAULT_CONTEXT_LENGTHS];
+  const list = [...new Set(
+    value
+      .map((item) => Math.round(Number(item)))
+      .filter((num) => Number.isFinite(num) && num >= 256 && num <= 262144),
+  )].sort((a, b) => a - b);
+  return list.length ? list : [...DEFAULT_CONTEXT_LENGTHS];
+}
+
+function normalizeCase(body: Partial<TestCase>, id: string): TestCase {
+  const title = String(body.title ?? "").trim();
+  const description = String(body.description ?? "").trim();
+  const kind = body.kind;
+  const hidden = body.hidden ? true : undefined;
+  if (!title) throw new HttpError(400, "标题不能为空");
+  if (!kind || !KINDS.has(kind)) throw new HttpError(400, "用例类型必须是 context-speed、visual 或 text");
+  if (!Array.isArray(body.messages) || body.messages.length === 0) {
+    throw new HttpError(400, "至少需要一条对话消息");
+  }
+  const messages = body.messages.map((message) => {
+    if (!message || !["system", "user", "assistant"].includes(message.role)) {
+      throw new HttpError(400, "消息角色必须是 system / user / assistant");
+    }
+    return { role: message.role, content: String(message.content ?? "") };
+  });
+
+  const maxTokens =
+    typeof body.maxTokens === "number" && Number.isFinite(body.maxTokens) && body.maxTokens >= 32
+      ? Math.round(body.maxTokens)
+      : undefined;
+
+  if (kind === "context-speed") {
+    return {
+      id,
+      title,
+      kind,
+      hidden,
+      description,
+      contextLengths: normalizeContextLengths(body.contextLengths),
+      maxTokens,
+      messages,
+    };
+  }
+
+  if (kind === "text") {
+    return {
+      id,
+      title,
+      kind,
+      hidden,
+      description,
+      maxTokens,
+      messages,
+    };
+  }
+
+  const renderMode: VisualRenderMode =
+    body.renderMode && RENDER_MODES.has(body.renderMode) ? body.renderMode : "svg";
+
+  return {
+    id,
+    title,
+    kind,
+    hidden,
+    renderMode,
+    description,
+    maxTokens,
+    messages,
+  };
+}
+
+export const casesRouter = Router();
+
+casesRouter.get("/", async (_req, res, next) => {
+  try {
+    res.json(await readCases());
+  } catch (err) {
+    next(err);
+  }
+});
+
+casesRouter.post("/", async (req, res, next) => {
+  try {
+    const id = String(req.body?.id ?? "").trim();
+    if (!id) throw new HttpError(400, "缺少用例 ID");
+    if ((await builtinCaseExists(id)) || (await customCaseExists(id))) {
+      throw new HttpError(409, "用例 ID 已存在");
+    }
+    const testCase = normalizeCase(req.body, id);
+    await writeCustomCase(testCase);
+    res.status(201).json({ ...testCase, builtin: false });
+  } catch (err) {
+    next(err);
+  }
+});
+
+casesRouter.put("/order", async (req, res, next) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : null;
+    if (!ids) throw new HttpError(400, "缺少用例顺序列表");
+    await writeCaseOrder(ids);
+    res.json(await readCases());
+  } catch (err) {
+    next(err);
+  }
+});
+
+casesRouter.put("/:id", async (req, res, next) => {
+  try {
+    const id = req.params.id;
+    const isBuiltin = await builtinCaseExists(id);
+    if (!isBuiltin && !(await customCaseExists(id))) throw new HttpError(404, "用例不存在");
+    const testCase = normalizeCase({ ...req.body, id }, id);
+    if (isBuiltin) {
+      await writeBuiltinCase(testCase);
+      res.json({ ...testCase, builtin: true });
+    } else {
+      await writeCustomCase(testCase);
+      res.json({ ...testCase, builtin: false });
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+casesRouter.delete("/:id", async (req, res, next) => {
+  try {
+    const id = req.params.id;
+    if (await builtinCaseExists(id)) throw new HttpError(403, "内置用例不允许删除");
+    if (!(await customCaseExists(id))) throw new HttpError(404, "自定义用例不存在");
+    await deleteCustomCase(id);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+casesRouter.get("/:id", async (req, res, next) => {
+  try {
+    const found = await findCase(req.params.id);
+    if (!found) throw new HttpError(404, "用例不存在");
+    res.json(found);
+  } catch (err) {
+    next(err);
+  }
+});

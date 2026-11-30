@@ -1,0 +1,9 @@
+{
+  "meta": {
+    "title": "模型探针",
+    "description": "在 DeepSeek Harness 里对比本地模型的速度和回答质量。打开侧边栏即可使用，不必单独启动服务。"
+  },
+  "tab": {
+    "title": "模型探针"
+  }
+}

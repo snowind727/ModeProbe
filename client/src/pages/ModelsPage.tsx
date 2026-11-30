@@ -1,0 +1,348 @@
+import type { ApiProtocol, DiscoveredModel, InferenceEngine, ModelConfigView, ReasoningLevel } from "@shared/types";
+import { API_PROTOCOLS, INFERENCE_ENGINES, REASONING_LEVELS } from "@shared/constants";
+import { ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { api } from "../api/client";
+import { EngineTag } from "../components/EngineTag";
+
+interface Props {
+  models: ModelConfigView[];
+  onChanged: () => Promise<void>;
+}
+
+interface Draft {
+  id: string;
+  creating: boolean;
+  name: string;
+  protocol: ApiProtocol | "";
+  isLocal: boolean;
+  baseUrl: string;
+  apiKey: string;
+  models: DiscoveredModel[];
+  hasApiKey?: boolean;
+}
+
+const emptyDraft = (): Draft => ({
+  id: "",
+  creating: true,
+  name: "",
+  protocol: "",
+  isLocal: false,
+  baseUrl: "",
+  apiKey: "",
+  models: [],
+});
+
+export function ModelsPage({ models, onChanged }: Props) {
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [catalog, setCatalog] = useState<DiscoveredModel[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  function edit(model: ModelConfigView) {
+    setError("");
+    setCatalog(null);
+    setDraft({
+      id: model.id,
+      creating: false,
+      name: model.name,
+      protocol: model.protocol ?? "openai-completions",
+      isLocal: model.isLocal,
+      baseUrl: model.baseUrl,
+      apiKey: "",
+      models: model.models ?? [],
+      hasApiKey: model.hasApiKey,
+    });
+  }
+
+  async function fetchCatalog() {
+    if (!draft) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.discover({
+        baseUrl: draft.baseUrl,
+        apiKey: draft.apiKey || undefined,
+        modelConfigId: draft.creating ? undefined : draft.id,
+        preset: "custom",
+      });
+      setCatalog(result.models);
+      setPicked(draft.models.map((item) => item.id).filter((id) => result.models.some((model) => model.id === id)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "拉取失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function applyCatalog() {
+    if (!catalog || !draft) return;
+    const previous = new Map(draft.models.map((item) => [item.id, item.engine]));
+    const chosen = catalog.filter((item) => picked.includes(item.id)).map((item) => ({
+      ...item,
+      engine: item.engine ?? previous.get(item.id),
+    }));
+    const kept = draft.models.filter((item) => !catalog.some((candidate) => candidate.id === item.id));
+    setDraft({ ...draft, models: [...kept, ...chosen] });
+    setCatalog(null);
+  }
+
+  async function save() {
+    if (!draft) return;
+    setError("");
+    if (draft.creating && !/^[a-z][a-z0-9-]{0,48}$/.test(draft.id)) {
+      setError("Provider ID 需要以小写字母开头，只能含小写字母、数字和短横线");
+      return;
+    }
+    if (!draft.name.trim() || !draft.baseUrl.trim() || !draft.protocol) {
+      setError("显示名称、API 地址和协议都不能为空");
+      return;
+    }
+    if (draft.protocol === "gemini" && !draft.apiKey && !draft.hasApiKey) {
+      setError("Gemini API 必须填写 API 密钥");
+      return;
+    }
+    try {
+      const body = {
+        id: draft.id,
+        name: draft.name.trim(),
+        preset: "custom",
+        protocol: draft.protocol,
+        isLocal: /^(https?:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0)([:/]|$)/i.test(draft.baseUrl.trim()),
+        baseUrl: draft.baseUrl.trim(),
+        apiKey: draft.apiKey,
+        models: draft.models.map((item) => ({
+          ...item,
+          contextWindow: item.contextWindow ?? 262144,
+          maxTokens: item.maxTokens ?? 32768,
+        })),
+        defaultParams: { temperature: 0.3, maxTokens: 1024, timeoutSec: 0 },
+      };
+      if (draft.creating) await api.createModel(body);
+      else await api.updateModel(draft.id, body);
+      setDraft(null);
+      await onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  if (draft) {
+    return (
+      <div className="mx-auto max-w-2xl">
+        <section className="rounded-2xl border border-line bg-panel p-5 shadow-card">
+          <h2 className="text-lg font-semibold text-fg-strong">{draft.creating ? "添加模型提供商" : "编辑模型提供商"}</h2>
+          <label className="mt-4 block text-sm text-fg">
+            Provider ID
+            <input value={draft.id} disabled={!draft.creating} onChange={(event) => setDraft({ ...draft, id: event.target.value.trim() })} placeholder="acme-gateway" className={inputCls} />
+            <span className="mt-1 block text-xs text-fg-faint">以小写字母开头，用来标识这个提供商。</span>
+          </label>
+          <label className="mt-4 block text-sm text-fg">
+            显示名称
+            <input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="显示名称" className={inputCls} />
+          </label>
+          <label className="mt-4 block text-sm text-fg">
+            API 地址
+            <input value={draft.baseUrl} onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })} placeholder={draft.protocol === "anthropic-messages" ? "https://gateway.example" : draft.protocol === "gemini" ? "https://gateway.example/v1beta" : "https://gateway.example/v1"} className={inputCls} />
+          </label>
+          <label className="mt-4 block text-sm text-fg">
+            API 协议
+            <select className={inputCls} value={draft.protocol} onChange={(event) => setDraft({ ...draft, protocol: event.target.value as ApiProtocol })}>
+              <option value="">选择协议</option>
+              {API_PROTOCOLS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          </label>
+          <label className="mt-4 block text-sm text-fg">
+            API 密钥
+            <input value={draft.apiKey} onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })} placeholder={draft.hasApiKey ? "已保存密钥，留空则不修改" : "输入 API 密钥"} className={inputCls} />
+          </label>
+          <div className="mt-5 flex items-center justify-between">
+            <span className="text-sm text-fg">模型目录</span>
+            <button type="button" onClick={() => void fetchCatalog()} disabled={busy || !draft.baseUrl} className="text-sm text-accent-text hover:underline disabled:opacity-40">
+              {busy ? "获取中…" : "获取可用模型"}
+            </button>
+          </div>
+          <div className="mt-2 space-y-3">
+            {draft.models.map((item, index) => (
+              <ModelFields
+                key={item.id}
+                model={item}
+                protocol={draft.protocol}
+                onChange={(next) => setDraft({ ...draft, models: draft.models.map((row, at) => at === index ? next : row) })}
+                onRemove={() => setDraft({ ...draft, models: draft.models.filter((row) => row.id !== item.id) })}
+              />
+            ))}
+            {draft.models.length === 0 && <p className="text-xs text-fg-faint">还没有模型。获取列表后勾选要留下的。</p>}
+          </div>
+          {error && <p className="mt-3 text-sm text-rose-600 dark:text-rose-300">{error}</p>}
+          <div className="mt-5 flex justify-end gap-2">
+            <button type="button" onClick={() => { setDraft(null); setCatalog(null); }} className="rounded-lg px-3 py-1.5 text-sm text-fg-muted hover:text-fg-strong">取消</button>
+            <button type="button" onClick={() => void save()} className="rounded-lg bg-accent px-4 py-1.5 text-sm font-semibold text-accent-fg transition-colors hover:bg-accent-hover">保存</button>
+          </div>
+        </section>
+        {catalog && (
+          <div className="fixed inset-0 z-30 flex items-start justify-center overflow-auto bg-slate-900/30 p-6 backdrop-blur-[2px] dark:bg-black/70">
+            <div className="w-full max-w-lg rounded-2xl border border-line bg-popover p-5 shadow-popover">
+              <h3 className="font-semibold text-fg-strong">获取可用模型</h3>
+              <div className="mt-3 max-h-80 space-y-1 overflow-auto">
+                {catalog.map((item) => (
+                  <label key={item.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-fg hover:bg-surface dark:hover:bg-white/5">
+                    <input type="checkbox" checked={picked.includes(item.id)} onChange={() => setPicked((prev) => prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id])} />
+                    <span className="font-mono text-xs">{item.name}</span>
+                  </label>
+                ))}
+                {catalog.length === 0 && <p className="text-sm text-fg-faint">列表是空的</p>}
+              </div>
+              <div className="mt-4 flex justify-end gap-2">
+                <button type="button" onClick={() => setCatalog(null)} className="rounded-lg px-3 py-1.5 text-sm text-fg-muted hover:text-fg-strong">关闭</button>
+                <button type="button" disabled={!picked.length} onClick={applyCatalog} className="rounded-lg bg-accent px-3 py-1.5 text-sm font-semibold text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-40">更新列表</button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-3xl">
+      <h2 className="text-xl font-semibold text-fg-strong">模型</h2>
+      <p className="mt-1 text-sm text-fg-muted">填入各提供商的 API 密钥即可使用其模型。</p>
+      <div className="mt-4 space-y-3">
+        {models.map((model) => (
+          <article key={model.id} className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-panel px-4 py-3 shadow-card">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="truncate text-sm font-medium text-fg-strong">{model.name}</span>
+              <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] text-fg-muted dark:bg-white/5">{model.preset === "custom" ? "自定义" : model.preset}</span>
+              <span className={`h-2 w-2 rounded-full ${model.baseUrl ? "bg-emerald-500 dark:bg-emerald-400" : "bg-rose-500 dark:bg-rose-400"}`} />
+            </div>
+            <div className="flex shrink-0 gap-2 text-sm">
+              <button type="button" onClick={() => edit(model)} className="inline-flex items-center gap-1 rounded-lg border border-line px-3 py-1 text-fg transition-colors hover:border-fg-faint hover:text-fg-strong"><Pencil size={13} /> 编辑</button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!window.confirm(`删除 ${model.name}？`)) return;
+                  await api.deleteModel(model.id);
+                  await onChanged();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-rose-600 transition-colors hover:bg-rose-500/10 dark:text-rose-300"
+              >
+                <Trash2 size={13} /> 删除
+              </button>
+            </div>
+          </article>
+        ))}
+        <button
+          type="button"
+          onClick={() => { setError(""); setDraft(emptyDraft()); }}
+          className="flex w-full items-center justify-center gap-1 rounded-2xl border border-dashed border-line bg-panel/50 px-4 py-3 text-sm text-fg-muted transition-colors hover:border-accent/50 hover:text-accent-text"
+        >
+          <Plus size={15} /> 添加模型提供商
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const inputCls = "mt-1 w-full rounded-lg border border-line bg-surface/60 px-3 py-2 text-sm text-fg-strong outline-none focus:border-accent/60 disabled:opacity-60 dark:bg-ink";
+
+function ModelFields({ model, protocol, onChange, onRemove }: { model: DiscoveredModel; protocol: ApiProtocol | ""; onChange: (model: DiscoveredModel) => void; onRemove: () => void }) {
+  const [open, setOpen] = useState(false);
+  const levels = protocol === "gemini" ? REASONING_LEVELS.filter((level) => level !== "off" && level !== "xhigh" && level !== "max") : REASONING_LEVELS;
+  const efforts = model.reasoningEfforts ?? [];
+  function updateEffort(index: number, patch: Partial<ReasoningLevel>) {
+    onChange({ ...model, reasoningEfforts: efforts.map((item, at) => at === index ? { ...item, ...patch } : item) });
+  }
+  return (
+    <div className="rounded-xl border border-line bg-surface/50 p-2 dark:bg-black/20">
+      <div className="flex items-end gap-2">
+        <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="mb-1 rounded-md p-1 text-fg-muted hover:bg-surface hover:text-fg-strong dark:hover:bg-white/5">
+          <ChevronRight size={14} className={open ? "rotate-90" : ""} />
+        </button>
+        <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-fg-muted">
+          ID
+          <input value={model.id} readOnly aria-label="模型 ID" className="min-w-0 rounded-lg border border-line bg-panel px-2 py-1.5 font-mono text-xs text-fg-strong dark:bg-ink" />
+        </label>
+        <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-fg-muted">
+          名称
+          <input value={model.name} aria-label="显示名称" onChange={(event) => onChange({ ...model, name: event.target.value })} className="min-w-0 rounded-lg border border-line bg-panel px-2 py-1.5 text-xs text-fg-strong dark:bg-ink" />
+        </label>
+        <button type="button" className="mb-1 rounded-md p-1 text-fg-faint hover:text-rose-600 dark:hover:text-rose-300" onClick={onRemove}><Trash2 size={14} /></button>
+      </div>
+      {open && <div className="mt-3 px-1">
+      <div className="grid gap-3 md:grid-cols-2">
+        <label className="text-xs text-fg-muted">上下文窗口
+          <input type="number" value={model.contextWindow ?? 262144} onChange={(event) => onChange({ ...model, contextWindow: Number(event.target.value) })} className={inputCls} />
+        </label>
+        <label className="text-xs text-fg-muted">最大输出 token 数
+          <input type="number" value={model.maxTokens ?? 32768} onChange={(event) => onChange({ ...model, maxTokens: Number(event.target.value) })} className={inputCls} />
+        </label>
+      </div>
+      <div className="mt-3 text-xs text-fg-muted">输入类型</div>
+      <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-fg">
+        {(["text", "image"] as const).map((kind) => (
+          <label key={kind} className="flex items-center gap-1">
+            <input
+              type="checkbox"
+              checked={(model.input ?? ["text"]).includes(kind)}
+              onChange={(event) => {
+                const current = new Set<"text" | "image">(model.input ?? ["text"]);
+                if (event.target.checked) current.add(kind);
+                else current.delete(kind);
+                if (!current.size) current.add("text");
+                onChange({ ...model, input: [...current] });
+              }}
+            />
+            {kind === "text" ? "文本" : "图片"}
+          </label>
+        ))}
+        <label className="ml-auto flex items-center gap-2 text-xs text-fg-muted">
+          引擎
+          <select
+            aria-label="引擎标签"
+            value={model.engine ?? ""}
+            onChange={(event) => {
+              const value = event.target.value;
+              const engine = INFERENCE_ENGINES.some((item) => item.id === value) ? value as InferenceEngine : undefined;
+              onChange({ ...model, engine });
+            }}
+            className="rounded-lg border border-line bg-panel px-2 py-1 text-xs text-fg-strong outline-none focus:border-accent/60 dark:bg-ink"
+          >
+            <option value="">不选</option>
+            {INFERENCE_ENGINES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select>
+          <EngineTag engine={model.engine} />
+        </label>
+      </div>
+      <label className="mt-3 inline-flex items-center gap-2 text-xs text-fg-muted">
+        <span>推理等级</span>
+        <input type="checkbox" className="h-4 w-4" checked={!!model.reasoningEnabled} onChange={(event) => onChange({
+          ...model,
+          reasoningEnabled: event.target.checked,
+          reasoningEfforts: event.target.checked && !efforts.length
+            ? levels.filter((level) => level !== "minimal" && level !== "max").map((level) => ({ level, apiValue: level === "off" ? "" : level }))
+            : efforts,
+        })} />
+      </label>
+      {model.reasoningEnabled && (
+        <div className="mt-2 space-y-2">
+          {efforts.map((effort, index) => (
+            <div key={`${effort.level}-${index}`} className="grid grid-cols-[1fr_1fr_auto] gap-2">
+              <select value={effort.level} onChange={(event) => updateEffort(index, { level: event.target.value, apiValue: protocol === "gemini" ? event.target.value : effort.apiValue })} className={inputCls}>
+                {levels.map((level) => <option key={level} value={level}>{level}</option>)}
+              </select>
+              <input value={effort.level === "off" ? "" : effort.apiValue} disabled={effort.level === "off" || protocol === "gemini"} placeholder={effort.level === "off" ? "关闭思考" : "API 参数值"} onChange={(event) => updateEffort(index, { apiValue: event.target.value })} className={inputCls} />
+              <button type="button" className="text-xs text-fg-faint hover:text-rose-600 dark:hover:text-rose-300" onClick={() => onChange({ ...model, reasoningEfforts: efforts.filter((_, at) => at !== index) })}>删除</button>
+            </div>
+          ))}
+          <button type="button" className="text-xs text-accent-text hover:underline" onClick={() => {
+            const next = levels.find((level) => !efforts.some((item) => item.level === level)) ?? "high";
+            onChange({ ...model, reasoningEfforts: [...efforts, { level: next, apiValue: next === "off" ? "" : next }] });
+          }}>添加档位</button>
+        </div>
+      )}
+      </div>}
+    </div>
+  );
+}

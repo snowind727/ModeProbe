@@ -1,0 +1,185 @@
+import { Router } from "express";
+import type { ApiProtocol, DiscoveredModel, InferenceEngine, ModelConfig, ProviderPreset, ReasoningLevel } from "../../../shared/types";
+import { INFERENCE_ENGINES } from "../../../shared/constants";
+import { discoverModels, pingModel } from "../services/llmRunner";
+import {
+  HttpError,
+  isMaskedPlaceholder,
+  readModels,
+  toPublicModel,
+  writeModels,
+} from "../services/storage";
+
+const PRESETS = new Set<ProviderPreset>(["omlx", "strata", "custom"]);
+
+function asModelBody(body: Partial<ModelConfig>, id: string, createdAt: string, apiKey?: string): ModelConfig {
+  const name = String(body.name ?? "").trim();
+  const baseUrl = String(body.baseUrl ?? "").trim();
+  const modelId = String(body.modelId ?? "").trim();
+  const preset = body.preset;
+  if (!name || !baseUrl) throw new HttpError(400, "名称和 Base URL 都不能为空");
+  if (!preset || !PRESETS.has(preset)) throw new HttpError(400, "不支持的预设类型");
+  const models = normalizeCatalog(body.models);
+  const protocol = normalizeProtocol(body.protocol);
+  return {
+    id,
+    name,
+    preset,
+    isLocal: !!body.isLocal,
+    baseUrl,
+    protocol,
+    apiKey,
+    modelId: modelId || undefined,
+    models,
+    tags: Array.isArray(body.tags) ? body.tags.map(String).filter(Boolean) : [],
+    defaultParams: {
+      temperature: num(body.defaultParams?.temperature, 0.3),
+      maxTokens: num(body.defaultParams?.maxTokens, 1024),
+      timeoutSec: num(body.defaultParams?.timeoutSec, 0),
+    },
+    createdAt,
+  };
+}
+
+const PROTOCOLS = new Set<ApiProtocol>(["openai-completions", "openai-responses", "anthropic-messages", "gemini"]);
+
+function normalizeProtocol(value: unknown): ApiProtocol {
+  return typeof value === "string" && PROTOCOLS.has(value as ApiProtocol) ? value as ApiProtocol : "openai-completions";
+}
+
+function normalizeLevel(value: unknown): ReasoningLevel | null {
+  if (typeof value === "string" && value.trim()) return { level: value.trim(), apiValue: value.trim() };
+  if (!value || typeof value !== "object") return null;
+  const level = String((value as ReasoningLevel).level ?? "").trim();
+  if (!level) return null;
+  const apiValue = String((value as ReasoningLevel).apiValue ?? level).trim() || level;
+  return { level, apiValue };
+}
+
+function normalizeCatalog(value: DiscoveredModel[] | undefined): DiscoveredModel[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap((item) => {
+    if (!item || typeof item.id !== "string" || !item.id.trim()) return [];
+    const input = Array.isArray(item.input)
+      ? item.input.filter((kind): kind is "text" | "image" => kind === "text" || kind === "image")
+      : ["text" as const];
+    const efforts = Array.isArray(item.reasoningEfforts)
+      ? item.reasoningEfforts.flatMap((level) => {
+          const normalized = normalizeLevel(level);
+          return normalized ? [normalized] : [];
+        })
+      : undefined;
+    const engine = INFERENCE_ENGINES.some((entry) => entry.id === item.engine) ? item.engine as InferenceEngine : undefined;
+    return [{
+      id: item.id.trim(),
+      name: String(item.name || item.id).trim(),
+      contextWindow: typeof item.contextWindow === "number" ? item.contextWindow : undefined,
+      maxTokens: typeof item.maxTokens === "number" ? item.maxTokens : undefined,
+      input: input.length ? input : ["text"],
+      reasoningEnabled: !!item.reasoningEnabled,
+      reasoningEfforts: efforts,
+      engine,
+    }];
+  });
+}
+
+function num(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+export const modelsRouter = Router();
+
+modelsRouter.get("/", async (_req, res, next) => {
+  try {
+    const models = await readModels();
+    res.json(models.map(toPublicModel));
+  } catch (err) {
+    next(err);
+  }
+});
+
+modelsRouter.post("/discover", async (req, res, next) => {
+  try {
+    const baseUrl = String(req.body?.baseUrl ?? "");
+    const apiKey = typeof req.body?.apiKey === "string" ? req.body.apiKey : undefined;
+    const usableKey = apiKey && !apiKey.includes("****") ? apiKey : undefined;
+    let key = usableKey;
+    if (!key && typeof req.body?.modelConfigId === "string") {
+      const models = await readModels();
+      key = models.find((item) => item.id === req.body.modelConfigId)?.apiKey;
+    }
+    const preset = typeof req.body?.preset === "string" ? req.body.preset : undefined;
+    const ids = await discoverModels(baseUrl, key, preset);
+    res.json({ models: ids });
+  } catch (err) {
+    next(err instanceof HttpError ? err : new HttpError(502, err instanceof Error ? err.message : String(err)));
+  }
+});
+
+modelsRouter.post("/", async (req, res, next) => {
+  try {
+    const models = await readModels();
+    const requested = String(req.body?.id ?? "").trim();
+    const id = /^[a-z][a-z0-9-]{0,48}$/.test(requested)
+      ? requested
+      : `provider-${Date.now().toString(36)}`;
+    if (models.some((item) => item.id === id)) throw new HttpError(409, "Provider ID 已存在");
+    const apiKey = typeof req.body?.apiKey === "string" && req.body.apiKey && !req.body.apiKey.includes("****")
+      ? req.body.apiKey
+      : undefined;
+    const created = asModelBody(req.body, id, new Date().toISOString(), apiKey);
+    models.push(created);
+    await writeModels(models);
+    res.status(201).json(toPublicModel(created));
+  } catch (err) {
+    next(err);
+  }
+});
+
+modelsRouter.post("/:id/ping", async (req, res, next) => {
+  try {
+    const models = await readModels();
+    const model = models.find((item) => item.id === req.params.id);
+    if (!model) throw new HttpError(404, "模型不存在");
+    const result = await pingModel(model);
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+modelsRouter.put("/:id", async (req, res, next) => {
+  try {
+    const models = await readModels();
+    const index = models.findIndex((item) => item.id === req.params.id);
+    if (index < 0) throw new HttpError(404, "模型不存在");
+    const current = models[index];
+    let apiKey = current.apiKey;
+    if (typeof req.body?.apiKey === "string" && req.body.apiKey.length > 0 && !isMaskedPlaceholder(req.body.apiKey, current.apiKey)) {
+      apiKey = req.body.apiKey;
+    }
+    const nextModel = asModelBody(
+      { ...current, ...req.body, defaultParams: { ...current.defaultParams, ...req.body?.defaultParams } },
+      current.id,
+      current.createdAt,
+      apiKey,
+    );
+    models[index] = nextModel;
+    await writeModels(models);
+    res.json(toPublicModel(nextModel));
+  } catch (err) {
+    next(err);
+  }
+});
+
+modelsRouter.delete("/:id", async (req, res, next) => {
+  try {
+    const models = await readModels();
+    const nextModels = models.filter((item) => item.id !== req.params.id);
+    if (nextModels.length === models.length) throw new HttpError(404, "模型不存在");
+    await writeModels(nextModels);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});

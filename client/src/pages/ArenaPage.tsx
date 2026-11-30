@@ -1,0 +1,1181 @@
+import { CASE_KIND_LABELS, CONTEXT_TIERS, DEFAULT_CONTEXT_LENGTH } from "@shared/constants";
+import type {
+  CaseKind,
+  CaseModelRunResult,
+  DiscoveredModel,
+  InferenceEngine,
+  ModelConfigView,
+  RunAttachment,
+  RunRecord,
+  RunStreamEvent,
+  RunTarget,
+  TestCase,
+  VisualRenderMode,
+} from "@shared/types";
+import { Check, ChevronDown, Eye, FileText, Flame, Play, Plus, Search, Square, Upload, X } from "lucide-react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { api, streamRun } from "../api/client";
+import { ContextSpeedBoard } from "../components/ContextSpeedBoard";
+import { ModelRunCard } from "../components/ModelRunCard";
+import { cellKey } from "../lib/format";
+
+export type CellView = CaseModelRunResult & { attempt?: number; repeatCount?: number; liveTtftMs?: number | null };
+
+interface Slot {
+  uid: string;
+  providerId: string;
+  modelId: string;
+  effort: string;
+}
+
+function makeUid(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function targetKey(providerId: string, modelId: string, effort: string): string {
+  return `${providerId}::${modelId}${effort ? `::${effort}` : ""}`;
+}
+
+function effortLabel(effort: string): string {
+  if (!effort) return "默认";
+  if (effort === "off") return "关闭思考";
+  return effort;
+}
+
+function inferMimeType(file: File): string {
+  if (file.type) return file.type;
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  const map: Record<string, string> = {
+    pdf: "application/pdf",
+    doc: "application/msword",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ppt: "application/vnd.ms-powerpoint",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    xls: "application/vnd.ms-excel",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    webp: "image/webp",
+    gif: "image/gif",
+    txt: "text/plain",
+    md: "text/markdown",
+    csv: "text/csv",
+    json: "application/json",
+  };
+  return map[ext] || "application/octet-stream";
+}
+
+function fmtFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const comma = result.indexOf(",");
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+interface Props {
+  models: ModelConfigView[];
+  cases: TestCase[];
+  focusCaseId: string | null;
+  replay: RunRecord | null;
+  onFocusConsumed: () => void;
+  onReplayConsumed: () => void;
+  onOpenModels: () => void;
+}
+
+function blankCell(caseId: string, model: { id: string; name: string }, contextLength?: number): CellView {
+  return {
+    caseId,
+    contextLength,
+    modelId: model.id,
+    modelName: model.name,
+    status: "pending",
+    thinkingText: "",
+    answerText: "",
+    rawContent: "",
+  };
+}
+
+function matchesCell(cell: CellView, caseId: string, modelId: string, contextLength?: number): boolean {
+  return cell.caseId === caseId && cell.modelId === modelId && cell.contextLength === contextLength;
+}
+
+function applyEvent(prev: CellView[], event: RunStreamEvent): CellView[] {
+  if (event.type === "status") {
+    return prev.map((cell) =>
+      matchesCell(cell, event.caseId, event.modelId, event.contextLength)
+        ? {
+            ...cell,
+            status: event.status,
+            errorMessage: event.errorMessage,
+            attempt: event.attempt,
+            repeatCount: event.repeatCount,
+            modelName: event.modelName || cell.modelName,
+          }
+        : cell,
+    );
+  }
+  if (event.type === "clear") {
+    return prev.map((cell) =>
+      matchesCell(cell, event.caseId, event.modelId, event.contextLength)
+        ? { ...cell, thinkingText: "", answerText: "", rawContent: "", liveTtftMs: null }
+        : cell,
+    );
+  }
+  if (event.type === "ttft") {
+    return prev.map((cell) =>
+      matchesCell(cell, event.caseId, event.modelId, event.contextLength)
+        ? { ...cell, liveTtftMs: event.ttftMs }
+        : cell,
+    );
+  }
+  if (event.type === "delta") {
+    return prev.map((cell) => {
+      if (!matchesCell(cell, event.caseId, event.modelId, event.contextLength)) return cell;
+      if (event.channel === "thinking") return { ...cell, thinkingText: cell.thinkingText + event.text };
+      return { ...cell, answerText: cell.answerText + event.text };
+    });
+  }
+  if (event.type === "result") {
+    return prev.map((cell) =>
+      matchesCell(cell, event.result.caseId, event.result.modelId, event.result.contextLength)
+        ? { ...cell, ...event.result }
+        : cell,
+    );
+  }
+  return prev;
+}
+
+export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed, onReplayConsumed, onOpenModels }: Props) {
+  const [selectedCaseId, setSelectedCaseId] = useState<string>("");
+  const [contextSource, setContextSource] = useState<"length" | "document">("length");
+  const [selectedLengths, setSelectedLengths] = useState<number[]>([DEFAULT_CONTEXT_LENGTH]);
+  const [lengthMenuOpen, setLengthMenuOpen] = useState(false);
+  const [attachments, setAttachments] = useState<RunAttachment[]>([]);
+  const [previewPrompt, setPreviewPrompt] = useState(false);
+
+  const [slots, setSlots] = useState<Slot[]>([]);
+  const [modelPicker, setModelPicker] = useState<{ open: boolean; replaceUid?: string }>({ open: false });
+  const [modelQuery, setModelQuery] = useState("");
+  const [effortMenuUid, setEffortMenuUid] = useState<string | null>(null);
+
+  const [executionMode, setExecutionMode] = useState<"parallel" | "sequential" | "manual">("sequential");
+  const [modeTouched, setModeTouched] = useState(false);
+  const [warmup, setWarmup] = useState(true);
+  const [repeatCount, setRepeatCount] = useState<1 | 3>(1);
+
+  const [runMeta, setRunMeta] = useState<{
+    caseId: string;
+    title: string;
+    kind: CaseKind;
+    renderMode?: VisualRenderMode;
+    lengths: number[];
+    attachments?: RunAttachment[];
+    attachmentNames?: string[];
+    modelIds: string[];
+    executionMode: "parallel" | "sequential" | "manual";
+    targetsByModelId: Record<string, RunTarget>;
+  } | null>(null);
+  const [cells, setCells] = useState<CellView[]>([]);
+  const [locals, setLocals] = useState<Record<string, boolean>>({});
+  const [engines, setEngines] = useState<Record<string, InferenceEngine | undefined>>({});
+  const [running, setRunning] = useState(false);
+  const [runningModelId, setRunningModelId] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  const abortRef = useRef<AbortController | null>(null);
+  const activeRunIdRef = useRef<string | null>(null);
+  const modelAreaRef = useRef<HTMLDivElement>(null);
+  const lengthMenuRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const visibleCases = useMemo(() => cases.filter((item) => !item.hidden), [cases]);
+  const displayCases = useMemo(() => {
+    if (!selectedCaseId) return visibleCases;
+    if (visibleCases.some((item) => item.id === selectedCaseId)) return visibleCases;
+    const current = cases.find((item) => item.id === selectedCaseId);
+    return current ? [...visibleCases, current] : visibleCases;
+  }, [cases, visibleCases, selectedCaseId]);
+
+  // 默认选中第一个已上架的用例
+  useEffect(() => {
+    const pool = visibleCases.length ? visibleCases : cases;
+    if (!pool.length) {
+      setSelectedCaseId("");
+      return;
+    }
+    if (!selectedCaseId || !cases.some((item) => item.id === selectedCaseId)) {
+      const first = pool[0];
+      setSelectedCaseId(first.id);
+      if (first.kind === "context-speed") {
+        setSelectedLengths([DEFAULT_CONTEXT_LENGTH]);
+      }
+    }
+  }, [cases, visibleCases, selectedCaseId]);
+
+  useEffect(() => {
+    function onDocClick(event: MouseEvent) {
+      const target = event.target as Node;
+      if (modelAreaRef.current && !modelAreaRef.current.contains(target)) {
+        setModelPicker({ open: false });
+        setEffortMenuUid(null);
+      }
+      if (lengthMenuRef.current && !lengthMenuRef.current.contains(target)) {
+        setLengthMenuOpen(false);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setModelPicker({ open: false });
+        setEffortMenuUid(null);
+        setLengthMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!focusCaseId) return;
+    const found = cases.find((item) => item.id === focusCaseId);
+    setSelectedCaseId(focusCaseId);
+    if (found?.kind === "context-speed") {
+      setSelectedLengths([DEFAULT_CONTEXT_LENGTH]);
+    }
+    onFocusConsumed();
+  }, [focusCaseId, cases, onFocusConsumed]);
+
+  useEffect(() => {
+    if (!replay) return;
+    const firstCase = replay.cases[0];
+    if (firstCase) {
+      setSelectedCaseId(firstCase.id);
+      const lengths =
+        firstCase.contextLengths ??
+        [...new Set(replay.results.map((r) => r.contextLength).filter((n): n is number => typeof n === "number"))].sort((a, b) => a - b);
+      if (firstCase.kind === "context-speed") {
+        if (firstCase.attachmentNames?.length) {
+          setContextSource("document");
+        } else {
+          setContextSource("length");
+          if (lengths.length) setSelectedLengths(lengths);
+        }
+      }
+      const targetsByModelId: Record<string, RunTarget> = {};
+      for (const target of replay.request.targets ?? []) {
+        const key = targetKey(target.providerId, target.modelId, target.reasoningEffort ?? "");
+        targetsByModelId[key] = target;
+      }
+      setRunMeta({
+        caseId: firstCase.id,
+        title: firstCase.title,
+        kind: firstCase.kind,
+        renderMode: firstCase.renderMode,
+        lengths,
+        attachmentNames: firstCase.attachmentNames,
+        modelIds: replay.models.map((item) => item.id),
+        executionMode: replay.request.executionMode,
+        targetsByModelId,
+      });
+    }
+    setCells(replay.results);
+    setExecutionMode(replay.request.executionMode);
+    setWarmup(replay.request.warmup);
+    setRepeatCount(replay.request.repeatCount);
+    setLocals(Object.fromEntries(replay.models.map((item) => [item.id, item.isLocal])));
+    setEngines(Object.fromEntries(replay.models.map((item) => [item.id, item.engine])));
+    onReplayConsumed();
+  }, [replay, onReplayConsumed]);
+
+  useEffect(() => {
+    if (modeTouched) return;
+    const localCount = slots.filter((slot) => models.find((model) => model.id === slot.providerId)?.isLocal).length;
+    if (localCount >= 2) setExecutionMode("sequential");
+  }, [slots, models, modeTouched]);
+
+  const activeCase = useMemo(
+    () => cases.find((item) => item.id === selectedCaseId) ?? null,
+    [cases, selectedCaseId],
+  );
+
+  const totalAvailableModels = useMemo(
+    () => models.reduce((sum, provider) => sum + (provider.models?.length ?? 0), 0),
+    [models],
+  );
+
+  const filteredProviders = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    return models
+      .map((provider) => {
+        const list = (provider.models ?? []).filter((item) => {
+          if (!q) return true;
+          return `${provider.name} ${item.name} ${item.id}`.toLowerCase().includes(q);
+        });
+        return { provider, list };
+      })
+      .filter((group) => group.list.length > 0);
+  }, [models, modelQuery]);
+
+  const viewCells = useMemo(() => {
+    if (!runMeta) return [];
+    return cells.filter((cell) => cell.caseId === runMeta.caseId && runMeta.modelIds.includes(cell.modelId));
+  }, [cells, runMeta]);
+
+  const done = viewCells.filter((cell) => cell.status === "completed" || cell.status === "error" || cell.status === "aborted").length;
+  const progress = viewCells.length ? Math.round((done / viewCells.length) * 100) : 0;
+
+  const best = useMemo(() => {
+    const finished = viewCells.filter((cell) => cell.metrics && cell.status === "completed");
+    let ttft = Number.POSITIVE_INFINITY;
+    let speed = -1;
+    for (const cell of finished) {
+      if (cell.metrics?.ttftMs != null) ttft = Math.min(ttft, cell.metrics.ttftMs);
+      if (cell.metrics) speed = Math.max(speed, cell.metrics.decodeTokensPerSec);
+    }
+    return { ttft, speed, comparable: new Set(finished.map((cell) => cell.modelId)).size > 1 };
+  }, [viewCells]);
+
+  function findOption(providerId: string, modelId: string): { provider?: ModelConfigView; option?: DiscoveredModel } {
+    const provider = models.find((item) => item.id === providerId);
+    const option = provider?.models?.find((item) => item.id === modelId);
+    return { provider, option };
+  }
+
+  function selectCase(item: TestCase) {
+    setSelectedCaseId(item.id);
+    setPreviewPrompt(false);
+    setError("");
+    if (item.kind === "context-speed") {
+      setSelectedLengths([DEFAULT_CONTEXT_LENGTH]);
+    }
+  }
+
+  function toggleLength(tokens: number) {
+    setSelectedLengths((prev) => {
+      if (prev.includes(tokens)) {
+        if (prev.length === 1) return prev;
+        return prev.filter((item) => item !== tokens);
+      }
+      return [...prev, tokens].sort((a, b) => a - b);
+    });
+  }
+
+  async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (!files.length) return;
+    try {
+      const loaded = await Promise.all(
+        files.map(async (file): Promise<RunAttachment> => ({
+          name: file.name,
+          mimeType: inferMimeType(file),
+          size: file.size,
+          base64: await readFileAsBase64(file),
+        })),
+      );
+      setAttachments((prev) => {
+        const next = [...prev];
+        for (const item of loaded) {
+          const idx = next.findIndex((existing) => existing.name === item.name && existing.size === item.size);
+          if (idx >= 0) next[idx] = item;
+          else next.push(item);
+        }
+        return next;
+      });
+      setContextSource("document");
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "读取文件失败");
+    }
+  }
+
+  function pickModel(providerId: string, option: DiscoveredModel) {
+    const efforts = option.reasoningEnabled === false ? [] : option.reasoningEfforts ?? [];
+    const usedEfforts = new Set(
+      slots
+        .filter((item) => item.uid !== modelPicker.replaceUid && item.providerId === providerId && item.modelId === option.id)
+        .map((item) => item.effort),
+    );
+    let initialEffort = "";
+    if (usedEfforts.has("") && efforts.length > 0) {
+      initialEffort = efforts.find((item) => !usedEfforts.has(item.level))?.level ?? efforts[0].level;
+    }
+
+    if (modelPicker.replaceUid) {
+      setSlots((prev) =>
+        prev.map((item) =>
+          item.uid === modelPicker.replaceUid
+            ? { ...item, providerId, modelId: option.id, effort: initialEffort }
+            : item,
+        ),
+      );
+    } else if (slots.length < 4) {
+      setSlots((prev) => [...prev, { uid: makeUid(), providerId, modelId: option.id, effort: initialEffort }]);
+    }
+    setModelPicker({ open: false });
+    setModelQuery("");
+    setError("");
+  }
+
+  async function start() {
+    if (!activeCase) {
+      setError("请先选择测试项");
+      return;
+    }
+    const targets: RunTarget[] = [];
+    const keys: string[] = [];
+    const seenKeys = new Set<string>();
+    const nextLocals: Record<string, boolean> = {};
+    const nextEngines: Record<string, InferenceEngine | undefined> = {};
+    for (const slot of slots) {
+      const { provider, option } = findOption(slot.providerId, slot.modelId);
+      if (!provider) continue;
+      const key = targetKey(slot.providerId, slot.modelId, slot.effort);
+      if (seenKeys.has(key)) {
+        setError("有重复的模型与思考档位，请调整或移除重复项");
+        return;
+      }
+      seenKeys.add(key);
+      const label = `${provider.name} · ${option?.name ?? slot.modelId}${slot.effort ? ` · ${slot.effort}` : ""}`;
+      keys.push(key);
+      nextLocals[key] = provider.isLocal;
+      nextEngines[key] = option?.engine;
+      targets.push({
+        providerId: slot.providerId,
+        modelId: slot.modelId,
+        reasoningEffort: slot.effort || undefined,
+        label,
+      });
+    }
+    if (!targets.length) {
+      setError("请先选择模型");
+      return;
+    }
+    if (activeCase.kind === "context-speed" && contextSource === "document" && attachments.length === 0) {
+      setError("请先上传要测试的文档");
+      return;
+    }
+
+    const hasDocs = activeCase.kind === "context-speed" && contextSource === "document" && attachments.length > 0;
+    const runLengths = activeCase.kind === "context-speed" && !hasDocs ? [...selectedLengths] : [];
+    const runAttachments = hasDocs ? [...attachments] : undefined;
+    const attachmentNames = hasDocs ? attachments.map((item) => item.name) : undefined;
+    const initial: CellView[] = [];
+    const targetsByModelId: Record<string, RunTarget> = {};
+    for (const target of targets) {
+      const id = targetKey(target.providerId, target.modelId, target.reasoningEffort ?? "");
+      targetsByModelId[id] = target;
+    }
+    if (activeCase.kind === "context-speed" && !hasDocs) {
+      for (const length of runLengths) {
+        for (const target of targets) {
+          const id = targetKey(target.providerId, target.modelId, target.reasoningEffort ?? "");
+          initial.push(blankCell(activeCase.id, { id, name: target.label ?? target.modelId }, length));
+        }
+      }
+    } else {
+      for (const target of targets) {
+        const id = targetKey(target.providerId, target.modelId, target.reasoningEffort ?? "");
+        initial.push(blankCell(activeCase.id, { id, name: target.label ?? target.modelId }));
+      }
+    }
+
+    setLocals(nextLocals);
+    setEngines(nextEngines);
+    setRunMeta({
+      caseId: activeCase.id,
+      title: activeCase.title,
+      kind: activeCase.kind,
+      renderMode: activeCase.renderMode,
+      lengths: runLengths,
+      attachments: runAttachments,
+      attachmentNames,
+      modelIds: keys,
+      executionMode,
+      targetsByModelId,
+    });
+    setCells(initial);
+    setError("");
+
+    // 手动模式：只生成待运行的卡片或列，由用户手动逐个点击「运行」
+    if (executionMode === "manual") return;
+
+    setRunning(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      await streamRun(
+        {
+          caseIds: [activeCase.id],
+          targets,
+          contextLengths: activeCase.kind === "context-speed" && !hasDocs ? runLengths : undefined,
+          attachments: runAttachments,
+          executionMode,
+          warmup,
+          repeatCount,
+        },
+        controller.signal,
+        (event) => {
+          if (event.type === "hello") activeRunIdRef.current = event.runId;
+          if (event.type === "fatal") setError(event.message);
+          setCells((prev) => applyEvent(prev, event));
+        },
+      );
+    } catch (err) {
+      if ((err as { name?: string }).name !== "AbortError") setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunning(false);
+      activeRunIdRef.current = null;
+      abortRef.current = null;
+    }
+  }
+
+  async function runSingleModel(modelId: string) {
+    if (!runMeta || running) return;
+    const target = runMeta.targetsByModelId[modelId];
+    if (!target) {
+      setError("该记录缺少运行配置，请重新点击「开始评测」");
+      return;
+    }
+    setError("");
+    setCells((prev) =>
+      prev.map((cell) =>
+        cell.caseId === runMeta.caseId && cell.modelId === modelId
+          ? {
+              ...cell,
+              status: "pending",
+              errorMessage: undefined,
+              thinkingText: "",
+              answerText: "",
+              rawContent: "",
+              metrics: undefined,
+              liveTtftMs: null,
+            }
+          : cell,
+      ),
+    );
+    setRunning(true);
+    setRunningModelId(modelId);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      await streamRun(
+        {
+          caseIds: [runMeta.caseId],
+          targets: [target],
+          contextLengths: runMeta.kind === "context-speed" && runMeta.lengths.length > 0 ? runMeta.lengths : undefined,
+          attachments: runMeta.attachments,
+          executionMode: "manual",
+          warmup,
+          repeatCount,
+        },
+        controller.signal,
+        (event) => {
+          if (event.type === "hello") activeRunIdRef.current = event.runId;
+          if (event.type === "fatal") setError(event.message);
+          setCells((prev) => applyEvent(prev, event));
+        },
+      );
+    } catch (err) {
+      if ((err as { name?: string }).name !== "AbortError") setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunning(false);
+      setRunningModelId(null);
+      activeRunIdRef.current = null;
+      abortRef.current = null;
+    }
+  }
+
+  async function stopModel(modelId: string) {
+    const runId = activeRunIdRef.current;
+    if (runId) {
+      try {
+        await api.stopRunModel(runId, modelId);
+        return;
+      } catch {
+        /* 兜底直接中断连接 */
+      }
+    }
+    abortRef.current?.abort();
+  }
+
+  function stop() {
+    const runId = activeRunIdRef.current;
+    if (runId && runMeta?.modelIds.length) {
+      void Promise.all(runMeta.modelIds.map((id) => api.stopRunModel(runId, id).catch(() => undefined)));
+      return;
+    }
+    abortRef.current?.abort();
+  }
+
+  const shotTitle = runMeta?.title || "评测对比";
+
+  return (
+    <div className="space-y-5">
+
+      <section className="rounded-2xl border border-line bg-panel shadow-card dark:bg-panel/80">
+        {/* 测试项行 */}
+        <div className="flex flex-wrap items-center gap-2 px-4 py-3.5">
+          <span className="w-14 shrink-0 text-xs text-fg-faint">测试项</span>
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            {displayCases.map((item) => {
+              const selected = item.id === selectedCaseId;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => selectCase(item)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm transition-colors ${
+                    selected
+                      ? "border-accent/50 bg-accent/10 font-medium text-accent-text dark:text-cyan-50"
+                      : "border-line bg-surface/60 text-fg hover:border-fg-faint hover:text-fg-strong dark:border-white/[0.08] dark:bg-ink/70"
+                  }`}
+                >
+                  <span>{item.title}</span>
+                  <span className="rounded bg-panel/80 px-1.5 py-0.5 text-[10px] font-normal text-fg-muted dark:bg-white/[0.06]">
+                    {item.kind === "context-speed" ? "测速" : item.kind === "visual" ? item.renderMode?.toUpperCase() || "画面" : "文本"}
+                  </span>
+                </button>
+              );
+            })}
+            {activeCase && (
+              <button
+                type="button"
+                onClick={() => setPreviewPrompt((v) => !v)}
+                className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-fg-muted transition-colors hover:bg-surface hover:text-fg-strong"
+              >
+                <Eye size={13} />
+                {previewPrompt ? "收起题面" : "查看题面"}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 上下文来源切换：按长度 / 上传文档（仅 context-speed 显示） */}
+        {activeCase?.kind === "context-speed" && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3 dark:border-white/[0.06]">
+            <span className="w-14 shrink-0 text-xs text-fg-faint">上下文</span>
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
+              <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs dark:border-white/[0.06] dark:bg-ink/80">
+                <button
+                  type="button"
+                  onClick={() => { setContextSource("length"); setError(""); }}
+                  className={`rounded-md px-2.5 py-1 transition-colors ${
+                    contextSource === "length"
+                      ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                      : "text-fg-muted hover:text-fg-strong"
+                  }`}
+                >
+                  按长度
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setContextSource("document"); setError(""); }}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors ${
+                    contextSource === "document"
+                      ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                      : "text-fg-muted hover:text-fg-strong"
+                  }`}
+                >
+                  <span>上传文档</span>
+                  {attachments.length > 0 && (
+                    <span className="rounded bg-accent/15 px-1 font-mono text-[10px] text-accent-text dark:text-cyan-200">
+                      {attachments.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              {contextSource === "length" ? (
+                <>
+                  <div ref={lengthMenuRef} className="relative">
+                    <button
+                      type="button"
+                      aria-haspopup="listbox"
+                      aria-expanded={lengthMenuOpen}
+                      onClick={() => setLengthMenuOpen((v) => !v)}
+                      className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface/70 py-1.5 pl-3 pr-2.5 font-mono text-xs font-medium text-fg-strong transition-colors hover:border-fg-faint focus:border-accent/60 dark:border-white/[0.08] dark:bg-ink/80"
+                    >
+                      <span>
+                        {selectedLengths.length <= 3
+                          ? selectedLengths
+                              .map((len) => CONTEXT_TIERS.find((t) => t.tokens === len)?.label ?? `${Math.round(len / 1024)}K`)
+                              .join(" / ")
+                          : `已选 ${selectedLengths.length} 档`}
+                      </span>
+                      <ChevronDown
+                        size={13}
+                        className={`text-fg-faint transition-transform ${lengthMenuOpen ? "rotate-180" : ""}`}
+                      />
+                    </button>
+                    {lengthMenuOpen && (
+                      <div className="absolute left-0 top-full z-30 mt-1.5 w-60 rounded-xl border border-line bg-popover p-2.5 shadow-popover">
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {CONTEXT_TIERS.map((tier) => {
+                            const checked = selectedLengths.includes(tier.tokens);
+                            return (
+                              <button
+                                key={tier.tokens}
+                                type="button"
+                                onClick={() => toggleLength(tier.tokens)}
+                                className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 font-mono text-xs transition-colors ${
+                                  checked
+                                    ? "border-accent/60 bg-accent/12 font-medium text-accent-text dark:text-cyan-100"
+                                    : "border-line bg-surface/50 text-fg-muted hover:border-fg-faint hover:text-fg-strong dark:border-white/[0.06] dark:bg-ink/70"
+                                }`}
+                              >
+                                {checked && <Check size={11} strokeWidth={2.5} className="text-accent" />}
+                                <span>{tier.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="mt-2.5 flex items-center justify-between border-t border-line pt-2 text-[11px] dark:border-white/[0.06]">
+                          <span className="text-fg-faint">可多选（已选 {selectedLengths.length} 档）</span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedLengths([DEFAULT_CONTEXT_LENGTH])}
+                            className="text-accent-text hover:underline"
+                          >
+                            重置 2K
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-fg-faint">
+                    可多选档位 · 自动生成对应长度上下文，输出 200～500 字总结分析
+                  </span>
+                </>
+              ) : (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept="image/*,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.md,.csv,.json"
+                    className="hidden"
+                    onChange={(event) => void handleFileChange(event)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                      attachments.length === 0
+                        ? "border-dashed border-accent/60 bg-accent/[0.05] text-accent-text hover:bg-accent/10"
+                        : "border-line bg-surface/70 text-fg hover:border-accent/50 hover:text-accent-text dark:border-white/[0.08] dark:bg-ink/80"
+                    }`}
+                  >
+                    <Upload size={12} />
+                    <span>{attachments.length === 0 ? "选择文档" : "继续添加"}</span>
+                  </button>
+
+                  {attachments.map((file, idx) => (
+                    <span
+                      key={`${file.name}-${file.size}-${idx}`}
+                      className="inline-flex max-w-[240px] items-center gap-1.5 rounded-lg border border-accent/35 bg-accent/10 py-1 pl-2.5 pr-1.5 text-xs text-accent-text dark:text-cyan-100"
+                    >
+                      <FileText size={12} className="shrink-0 text-accent" />
+                      <span className="truncate" title={file.name}>{file.name}</span>
+                      <span className="shrink-0 font-mono text-[10px] opacity-75">{fmtFileSize(file.size)}</span>
+                      <button
+                        type="button"
+                        aria-label="移除文档"
+                        onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                        className="rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  ))}
+
+                  <span className="text-[11px] text-fg-faint">
+                    支持图片 / PDF / Word 等直接发给模型（不提取文字），输出 200～500 字总结分析
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {previewPrompt && activeCase && (
+          <div className="border-t border-line bg-surface/60 px-5 py-3.5 text-xs leading-6 text-fg dark:border-white/[0.06] dark:bg-ink/50">
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span className="font-medium text-fg-muted">
+                {CASE_KIND_LABELS[activeCase.kind]} · {activeCase.title}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewPrompt(false)}
+                className="rounded p-0.5 text-fg-faint hover:text-fg-strong"
+              >
+                <X size={13} />
+              </button>
+            </div>
+            {activeCase.messages.map((message, index) => (
+              <div key={index} className={index > 0 ? "mt-2.5 border-t border-line pt-2.5 dark:border-white/[0.06]" : ""}>
+                {(activeCase.messages.length > 1 || message.role !== "user") && (
+                  <div className="mb-1 font-mono text-[10px] uppercase tracking-wider text-fg-faint">{message.role}</div>
+                )}
+                <div className="whitespace-pre-wrap">{message.content}</div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* 模型行 */}
+        <div ref={modelAreaRef} className="relative flex flex-wrap items-center gap-2 border-t border-line px-4 py-3.5 dark:border-white/[0.06]">
+          <span className="w-14 shrink-0 text-xs text-fg-faint">模型</span>
+
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            {slots.map((slot) => {
+              const { provider, option } = findOption(slot.providerId, slot.modelId);
+              const efforts = option?.reasoningEnabled === false ? [] : option?.reasoningEfforts ?? [];
+              const effortOpen = effortMenuUid === slot.uid;
+              return (
+                <div
+                  key={slot.uid}
+                  className="relative inline-flex max-w-full items-center gap-1.5 rounded-xl border border-line bg-surface/70 py-1.5 pl-3 pr-1.5 text-sm transition-colors hover:border-fg-faint dark:border-white/[0.09] dark:bg-ink/90"
+                >
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${provider?.isLocal ? "bg-emerald-500 dark:bg-emerald-400" : "bg-accent"}`} />
+                  <button
+                    type="button"
+                    title="点击切换模型"
+                    onClick={() => {
+                      setEffortMenuUid(null);
+                      setModelPicker({ open: true, replaceUid: slot.uid });
+                    }}
+                    className="flex min-w-0 items-baseline gap-1.5 text-left"
+                  >
+                    <span className="shrink-0 text-xs text-fg-faint">{provider?.name ?? slot.providerId}</span>
+                    <span className="max-w-[260px] truncate font-medium text-fg-strong">{option?.name ?? slot.modelId}</span>
+                  </button>
+
+                  {efforts.length > 0 && (
+                    <div className="relative ml-0.5">
+                      <button
+                        type="button"
+                        title="思考档位"
+                        onClick={() => {
+                          setModelPicker({ open: false });
+                          setEffortMenuUid((prev) => (prev === slot.uid ? null : slot.uid));
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition-colors ${
+                          slot.effort && slot.effort !== "off"
+                            ? "bg-accent/12 text-accent-text hover:bg-accent/20"
+                            : "bg-panel text-fg-muted hover:text-fg-strong dark:bg-white/[0.06] dark:hover:bg-white/[0.1]"
+                        }`}
+                      >
+                        <span>{effortLabel(slot.effort)}</span>
+                        <ChevronDown size={11} />
+                      </button>
+                      {effortOpen && (
+                        <div className="absolute right-0 top-full z-30 mt-2 w-32 rounded-xl border border-line bg-popover p-1 shadow-popover">
+                          {[{ level: "", label: "默认" }, ...efforts.map((item) => ({ level: item.level, label: effortLabel(item.level) }))].map((opt) => (
+                            <button
+                              key={opt.level || "default"}
+                              type="button"
+                              onClick={() => {
+                                setSlots((prev) => prev.map((item) => (item.uid === slot.uid ? { ...item, effort: opt.level } : item)));
+                                setEffortMenuUid(null);
+                              }}
+                              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
+                                slot.effort === opt.level
+                                  ? "bg-accent/10 font-medium text-accent-text dark:bg-white/[0.08] dark:text-white"
+                                  : "text-fg hover:bg-surface dark:hover:bg-white/[0.05]"
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              {slot.effort === opt.level && <Check size={12} className="text-accent" />}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    aria-label="移除模型"
+                    onClick={() => setSlots((prev) => prev.filter((item) => item.uid !== slot.uid))}
+                    className="ml-0.5 rounded-md p-1 text-fg-faint transition-colors hover:bg-surface hover:text-fg-strong dark:hover:bg-white/[0.06]"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              );
+            })}
+
+            {models.length === 0 ? (
+              <button
+                type="button"
+                onClick={onOpenModels}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-line px-3.5 py-1.5 text-xs text-fg-muted transition-colors hover:border-accent/50 hover:text-accent-text"
+              >
+                <Plus size={13} /> 去配置模型提供商
+              </button>
+            ) : slots.length < 4 ? (
+              <div className="relative flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEffortMenuUid(null);
+                    setModelPicker((prev) => (prev.open && !prev.replaceUid ? { open: false } : { open: true }));
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-line px-3 py-1.5 text-xs text-fg-muted transition-colors hover:border-accent/50 hover:bg-accent/[0.05] hover:text-accent-text"
+                >
+                  <Plus size={13} />
+                  {slots.length === 0 ? "选择模型" : "添加对比"}
+                </button>
+                {slots.length === 0 && <span className="text-xs text-fg-faint">最多 4 个</span>}
+              </div>
+            ) : null}
+          </div>
+
+          {modelPicker.open && (
+            <div className="absolute left-4 top-full z-30 mt-1.5 w-[340px] max-w-[calc(100%-2rem)] rounded-xl border border-line bg-popover p-2 shadow-popover sm:left-16">
+              {totalAvailableModels > 6 && (
+                <div className="relative mb-2">
+                  <Search size={13} className="pointer-events-none absolute left-2.5 top-2 text-fg-faint" />
+                  <input
+                    autoFocus
+                    value={modelQuery}
+                    onChange={(event) => setModelQuery(event.target.value)}
+                    placeholder="搜索模型或提供商"
+                    className="w-full rounded-lg border border-line bg-surface/60 py-1.5 pl-8 pr-2.5 text-xs text-fg-strong outline-none focus:border-accent/60 dark:bg-ink"
+                  />
+                </div>
+              )}
+              <div className="max-h-72 space-y-2 overflow-auto">
+                {filteredProviders.map(({ provider, list }) => (
+                  <div key={provider.id}>
+                    <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-fg-faint">
+                      <span className={`h-1.5 w-1.5 rounded-full ${provider.isLocal ? "bg-emerald-500 dark:bg-emerald-400" : "bg-accent"}`} />
+                      <span>{provider.name}</span>
+                    </div>
+                    <div className="space-y-0.5">
+                      {list.map((item) => {
+                        const already = slots.some((s) => s.providerId === provider.id && s.modelId === item.id);
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => pickModel(provider.id, item)}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg transition-colors hover:bg-surface dark:hover:bg-white/[0.06]"
+                          >
+                            <span className="truncate font-mono">{item.name}</span>
+                            {already && <span className="shrink-0 text-[10px] text-fg-faint">已选</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                {filteredProviders.length === 0 && (
+                  <div className="px-3 py-6 text-center text-xs text-fg-faint">
+                    {totalAvailableModels === 0 ? (
+                      <button type="button" onClick={onOpenModels} className="text-accent-text hover:underline">
+                        还没有可用模型，去模型配置获取列表
+                      </button>
+                    ) : (
+                      "没有匹配的模型"
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 运行控制行 */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-2.5 dark:border-white/[0.06]">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={warmup}
+              title="正式计时前先预热一次，剔除冷启动影响"
+              onClick={() => setWarmup((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 transition-colors ${
+                warmup
+                  ? "border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100/70 dark:border-amber-400/20 dark:bg-amber-400/[0.08] dark:text-amber-200/80 dark:hover:bg-amber-400/[0.12]"
+                  : "border-line bg-surface/70 text-fg-muted hover:border-fg-faint hover:text-fg-strong dark:border-white/[0.06] dark:bg-ink/80"
+              }`}
+            >
+              <Flame size={12} className={warmup ? "text-amber-500 dark:text-amber-300/80" : "text-fg-faint"} />
+              <span>预热</span>
+            </button>
+
+            <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 dark:border-white/[0.06] dark:bg-ink/80">
+              <button
+                type="button"
+                title="依次运行，避免多个本地模型互抢显存"
+                onClick={() => { setModeTouched(true); setExecutionMode("sequential"); }}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  executionMode === "sequential"
+                    ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                    : "text-fg-muted hover:text-fg-strong"
+                }`}
+              >
+                串行
+              </button>
+              <button
+                type="button"
+                title="开始评测后在各模型卡片上逐个点击「运行」，方便手动管理本地显存"
+                onClick={() => { setModeTouched(true); setExecutionMode("manual"); }}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  executionMode === "manual"
+                    ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                    : "text-fg-muted hover:text-fg-strong"
+                }`}
+              >
+                手动
+              </button>
+              <button
+                type="button"
+                title="同时发送请求，适合对比响应速度"
+                onClick={() => { setModeTouched(true); setExecutionMode("parallel"); }}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  executionMode === "parallel"
+                    ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                    : "text-fg-muted hover:text-fg-strong"
+                }`}
+              >
+                并发
+              </button>
+            </div>
+
+            <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 dark:border-white/[0.06] dark:bg-ink/80">
+              <button
+                type="button"
+                onClick={() => setRepeatCount(1)}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  repeatCount === 1
+                    ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                    : "text-fg-muted hover:text-fg-strong"
+                }`}
+              >
+                1 次
+              </button>
+              <button
+                type="button"
+                title="连跑 3 次取速度均值"
+                onClick={() => setRepeatCount(3)}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  repeatCount === 3
+                    ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                    : "text-fg-muted hover:text-fg-strong"
+                }`}
+              >
+                3 次均值
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            {error && <span className="text-xs text-rose-600 dark:text-rose-300">{error}</span>}
+            {running ? (
+              <button
+                type="button"
+                onClick={stop}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-rose-400"
+              >
+                <Square size={12} /> 停止
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={start}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg transition-colors hover:bg-accent-hover"
+              >
+                <Play size={12} /> 开始评测
+              </button>
+            )}
+          </div>
+        </div>
+
+        {running && (
+          <div className="h-0.5 overflow-hidden rounded-b-2xl bg-surface dark:bg-white/[0.04]">
+            <div className="h-full bg-accent transition-all duration-300" style={{ width: `${Math.max(progress, 4)}%` }} />
+          </div>
+        )}
+      </section>
+
+      {!runMeta || viewCells.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-line bg-panel/40 px-6 py-20 text-center">
+          <p className="text-sm text-fg-faint">选好测试项与模型，点击「开始评测」即可同屏对比</p>
+        </div>
+      ) : (
+        <div className="space-y-4 rounded-2xl bg-ink p-1">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
+            <div className="text-xs font-medium text-fg-muted">{shotTitle}</div>
+            <span className="shrink-0 text-[11px] tabular-nums text-fg-faint">
+              {runMeta.executionMode === "manual" ? "手动" : runMeta.executionMode === "sequential" ? "串行" : "并发"}
+              {warmup ? " · 预热" : ""}
+              {repeatCount === 3 ? " · 3 次均值" : ""}
+            </span>
+          </div>
+
+          {runMeta.kind === "context-speed" ? (
+            <ContextSpeedBoard
+              cells={viewCells}
+              lengths={runMeta.lengths}
+              attachmentNames={runMeta.attachmentNames}
+              modelIds={runMeta.modelIds}
+              locals={locals}
+              engines={engines}
+              manual={runMeta.executionMode === "manual"}
+              runningModelId={runningModelId}
+              onRunModel={(id) => void runSingleModel(id)}
+              onStopModel={(id) => void stopModel(id)}
+            />
+          ) : (
+            <div
+              className={`grid gap-4 ${
+                runMeta.modelIds.length <= 1
+                  ? "grid-cols-1"
+                  : runMeta.modelIds.length === 3
+                    ? "grid-cols-1 xl:grid-cols-3"
+                    : "grid-cols-1 xl:grid-cols-2"
+              }`}
+            >
+              {viewCells.map((cell) => (
+                <ModelRunCard
+                  key={cellKey(cell.caseId, cell.modelId, cell.contextLength)}
+                  cell={cell}
+                  isLocal={locals[cell.modelId]}
+                  engine={engines[cell.modelId]}
+                  compact={runMeta.modelIds.length > 1}
+                  renderMode={runMeta.renderMode}
+                  highlightTtft={best.comparable && cell.metrics?.ttftMs === best.ttft}
+                  highlightDecode={best.comparable && cell.metrics?.decodeTokensPerSec === best.speed}
+                  onRun={runMeta.executionMode === "manual" ? () => void runSingleModel(cell.modelId) : undefined}
+                  onStop={() => void stopModel(cell.modelId)}
+                  runDisabled={running && runningModelId !== cell.modelId}
+                />
+              ))}
+            </div>
+          )}
+
+          <div className="pt-1 text-center text-[11px] tracking-wide text-fg-faint">ModelProbe</div>
+        </div>
+      )}
+    </div>
+  );
+}

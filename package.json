@@ -1,0 +1,44 @@
+{
+  "name": "@local/dsh-model-probe",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "ModelProbe：本地大模型测速与实战效果对比工作台，也可作为 DeepSeek Harness 插件直接打开。",
+  "exports": {
+    ".": "./dsh/index.js",
+    "./client": "./dsh/client.js",
+    "./locale/*.json": "./dsh/locale/*.json",
+    "./icon": "./dsh/icon.svg"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./dsh/cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "scripts": {
+    "dev": "NODE_ENV=development npm run dev -w server",
+    "build": "npm run build -w client && npm run build -w server",
+    "start": "NODE_ENV=production npm run start -w server"
+  },
+  "dependencies": {
+    "tsx": "^4.19.3"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

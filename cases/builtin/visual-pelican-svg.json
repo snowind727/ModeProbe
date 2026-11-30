@@ -1,0 +1,13 @@
+{
+  "id": "visual-pelican-svg",
+  "title": "鹈鹕骑自行车",
+  "kind": "visual",
+  "renderMode": "svg",
+  "description": "经典的单次 SVG 空间构图与审美测试：让模型直接绘制一只正在骑自行车的鹈鹕，跑完即可直观对比造型比例、细节与配色。",
+  "messages": [
+    {
+      "role": "user",
+      "content": "画一个鹈鹕骑自行车的 SVG 图。"
+    }
+  ]
+}

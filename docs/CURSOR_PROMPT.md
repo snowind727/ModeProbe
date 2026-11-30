@@ -1,11 +1,3 @@
-# Cursor (Grok 4.7 High) 执行提示词指南
-
-在 Cursor 中打开 `/Users/cdf/Documents/code/web/model-probe` 目录，切换到 **Agent 模式**并选择 **Grok 4.7 High**，直接复制下方提示词发送即可开始全自动构建。
-
----
-
-## 一键完整实现 Prompt（直接复制给 Cursor）
-
 ```markdown
 请仔细完整阅读 @docs/DESIGN.md ，并查看 @cases/builtin/ 目录下已经预置好的 12 个测试 Case JSON 文件。
 

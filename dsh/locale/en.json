@@ -1,0 +1,9 @@
+{
+  "meta": {
+    "title": "Model Probe",
+    "description": "Compare local model speed and answer quality inside DeepSeek Harness. Open the sidebar; no separate server is required."
+  },
+  "tab": {
+    "title": "Model Probe"
+  }
+}
