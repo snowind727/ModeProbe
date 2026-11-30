@@ -47,8 +47,10 @@ export function ModelRunCard({
   const [copied, setCopied] = useState(false);
   const thinkRef = useRef<HTMLPreElement>(null);
   const stickBottomRef = useRef(true);
+  const thinkLastTopRef = useRef(0);
   const answerRef = useRef<HTMLDivElement>(null);
   const answerStickRef = useRef(true);
+  const answerLastTopRef = useRef(0);
   const metrics = cell.metrics;
   const live = cell.status === "running" || cell.status === "warming_up";
 
@@ -67,20 +69,28 @@ export function ModelRunCard({
     const el = thinkRef.current;
     if (!el || !live || !stickBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
+    thinkLastTopRef.current = el.scrollTop;
   }, [cell.thinkingText, live]);
 
   useEffect(() => {
-    if (!cell.thinkingText) stickBottomRef.current = true;
+    if (!cell.thinkingText) {
+      stickBottomRef.current = true;
+      thinkLastTopRef.current = 0;
+    }
   }, [cell.thinkingText]);
 
   useEffect(() => {
     const el = answerRef.current;
     if (!el || !live || !answerStickRef.current) return;
     el.scrollTop = el.scrollHeight;
+    answerLastTopRef.current = el.scrollTop;
   }, [cell.answerText, live]);
 
   useEffect(() => {
-    if (!cell.answerText) answerStickRef.current = true;
+    if (!cell.answerText) {
+      answerStickRef.current = true;
+      answerLastTopRef.current = 0;
+    }
   }, [cell.answerText]);
 
   useEffect(() => {
@@ -211,7 +221,13 @@ export function ModelRunCard({
                   ref={thinkRef}
                   onScroll={(event) => {
                     const el = event.currentTarget;
-                    stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+                    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+                    if (el.scrollTop < thinkLastTopRef.current - 2 && gap > 24) {
+                      stickBottomRef.current = false;
+                    } else if (gap < 32) {
+                      stickBottomRef.current = true;
+                    }
+                    thinkLastTopRef.current = el.scrollTop;
                   }}
                   className="max-h-44 overflow-auto whitespace-pre-wrap px-3.5 py-3 font-mono text-xs leading-6 text-fg-muted"
                 >
@@ -271,13 +287,19 @@ export function ModelRunCard({
                   ref={answerRef}
                   onScroll={(event) => {
                     const el = event.currentTarget;
-                    answerStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+                    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+                    if (el.scrollTop < answerLastTopRef.current - 2 && gap > 24) {
+                      answerStickRef.current = false;
+                    } else if (gap < 32) {
+                      answerStickRef.current = true;
+                    }
+                    answerLastTopRef.current = el.scrollTop;
                   }}
                   className="md-body max-h-80 overflow-auto pr-1 text-fg-strong"
                 >
                   {cell.answerText ? (
                     renderMode && live ? (
-                      <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-xl border border-line bg-surface/50 p-3 font-mono text-xs leading-5 text-fg-muted dark:bg-ink/60">
+                      <pre className="whitespace-pre-wrap break-all rounded-xl border border-line bg-surface/50 p-3 font-mono text-xs leading-5 text-fg-muted dark:bg-ink/60">
                         {cell.answerText}
                       </pre>
                     ) : (

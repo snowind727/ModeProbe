@@ -126,12 +126,122 @@ html.dark .dsh-mp-icon-beak-bottom, html[data-theme="dark"] .dsh-mp-icon-beak-bo
       return (key) => translateNow(ctx, key);
     }
 
-    function makePage(ctx) {
+    function createPersistentFrameHost() {
+      let host = null;
+      let iframe = null;
+      let phase = "idle"; // idle | loading | ready | error
+      let reloadKey = 0;
+      let timer = null;
+      const listeners = new Set();
+
+      const notify = () => {
+        for (const fn of listeners) fn(phase);
+      };
+
+      const setPhase = (next) => {
+        if (phase === next) return;
+        phase = next;
+        notify();
+      };
+
+      const ensure = (title) => {
+        if (host && iframe && document.body.contains(host)) {
+          if (title) iframe.title = title;
+          return { host, iframe };
+        }
+        host = document.createElement("div");
+        host.dataset.plugin = `${PLUGIN_ID}:frame-host`;
+        Object.assign(host.style, {
+          position: "fixed",
+          left: "0px",
+          top: "0px",
+          width: "0px",
+          height: "0px",
+          zIndex: "2",
+          visibility: "hidden",
+          opacity: "0",
+          pointerEvents: "none",
+          overflow: "hidden",
+        });
+        iframe = document.createElement("iframe");
+        iframe.className = "dsh-mp-frame";
+        iframe.allow = "clipboard-read; clipboard-write";
+        iframe.title = title || "Model Probe";
+        iframe.addEventListener("load", () => {
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          setPhase("ready");
+        });
+        host.appendChild(iframe);
+        document.body.appendChild(host);
+        loadSrc();
+        return { host, iframe };
+      };
+
+      const loadSrc = () => {
+        if (!iframe) return;
+        if (timer) clearTimeout(timer);
+        setPhase("loading");
+        iframe.src = `${APP_URL}?v=${reloadKey}`;
+        timer = setTimeout(() => {
+          timer = null;
+          if (phase !== "ready") setPhase("error");
+        }, 12000);
+      };
+
+      return {
+        getPhase: () => phase,
+        subscribe(fn) {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+        mountTo(rect, title) {
+          const { host: el } = ensure(title);
+          Object.assign(el.style, {
+            left: `${Math.round(rect.left)}px`,
+            top: `${Math.round(rect.top)}px`,
+            width: `${Math.max(0, Math.round(rect.width))}px`,
+            height: `${Math.max(0, Math.round(rect.height))}px`,
+            visibility: phase === "ready" ? "visible" : "hidden",
+            opacity: phase === "ready" ? "1" : "0",
+            pointerEvents: phase === "ready" ? "auto" : "none",
+          });
+        },
+        hide() {
+          if (!host) return;
+          Object.assign(host.style, {
+            visibility: "hidden",
+            opacity: "0",
+            pointerEvents: "none",
+          });
+        },
+        reload() {
+          reloadKey += 1;
+          loadSrc();
+        },
+        dispose() {
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          if (host) {
+            host.remove();
+            host = null;
+            iframe = null;
+          }
+          phase = "idle";
+          listeners.clear();
+        },
+      };
+    }
+
+    function makePage(ctx, frameHost) {
       return function ModelProbePage() {
         const t = useTranslate(ctx);
-        const [phase, setPhase] = React.useState("loading");
-        const [reloadKey, setReloadKey] = React.useState(0);
-        const [src, setSrc] = React.useState(APP_URL);
+        const clipRef = React.useRef(null);
+        const [phase, setPhase] = React.useState(() => frameHost.getPhase());
         const [theme, setTheme] = React.useState(readTheme);
 
         React.useEffect(() => {
@@ -151,32 +261,46 @@ html.dark .dsh-mp-icon-beak-bottom, html[data-theme="dark"] .dsh-mp-icon-beak-bo
           };
         }, []);
 
+        React.useEffect(() => frameHost.subscribe(setPhase), []);
+
         React.useEffect(() => {
-          setPhase("loading");
-          const timer = setTimeout(() => {
-            setPhase((current) => (current === "ready" ? current : "error"));
-          }, 12000);
-          return () => clearTimeout(timer);
-        }, [reloadKey, src]);
+          const clip = clipRef.current;
+          if (!clip) return;
+          const title = t("tab.title");
+          let rafId = 0;
+          const sync = () => {
+            if (!clipRef.current) return;
+            const rect = clipRef.current.getBoundingClientRect();
+            frameHost.mountTo(rect, title);
+          };
+          const scheduleSync = () => {
+            if (rafId) cancelAnimationFrame(rafId);
+            rafId = requestAnimationFrame(sync);
+          };
+          sync();
+          const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleSync) : null;
+          ro?.observe(clip);
+          ro?.observe(document.body);
+          window.addEventListener("resize", scheduleSync);
+          return () => {
+            if (rafId) cancelAnimationFrame(rafId);
+            ro?.disconnect();
+            window.removeEventListener("resize", scheduleSync);
+            frameHost.hide();
+          };
+        }, [phase]);
 
         return h("div", { className: "dsh-mp-shell", "data-mp-theme": theme },
-          h("div", { className: "dsh-mp-clip" },
-            h("iframe", {
-              key: `${reloadKey}:${src}`,
-              className: "dsh-mp-frame",
-              src: `${src}?v=${reloadKey}`,
-              title: t("tab.title"),
-              allow: "clipboard-read; clipboard-write",
-              onLoad: () => setPhase("ready"),
-            }),
-          ),
-          phase === "loading" ? h("div", { className: "dsh-mp-state" }, h("div", null, t("panel.loading"))) : null,
+          h("div", { ref: clipRef, className: "dsh-mp-clip" }),
+          phase === "loading" || phase === "idle"
+            ? h("div", { className: "dsh-mp-state" }, h("div", null, t("panel.loading")))
+            : null,
           phase === "error"
             ? h("div", { className: "dsh-mp-state" },
               h("div", null, t("panel.error")),
               h("div", { style: { display: "flex", gap: 8 } },
-                h("button", { type: "button", onClick: () => setReloadKey((value) => value + 1) }, t("panel.retry")),
-                h("button", { type: "button", onClick: () => window.open(src, "_blank", "noopener") }, t("panel.openBrowser")),
+                h("button", { type: "button", onClick: () => frameHost.reload() }, t("panel.retry")),
+                h("button", { type: "button", onClick: () => window.open(APP_URL, "_blank", "noopener") }, t("panel.openBrowser")),
               ))
             : null,
         );
@@ -242,7 +366,10 @@ html.dark .dsh-mp-icon-beak-bottom, html[data-theme="dark"] .dsh-mp-icon-beak-bo
           label: () => translateNow(ctx, "tab.title"),
         }, PanelIcon));
 
-        const Page = makePage(ctx);
+        const frameHost = createPersistentFrameHost();
+        ctx.effect(() => () => frameHost.dispose(), "model-probe: persistent frame host");
+
+        const Page = makePage(ctx, frameHost);
         ctx.slots.inject("main", () => ctx.slots.register({
           name: "main",
           key: PANEL_ID,

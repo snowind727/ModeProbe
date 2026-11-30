@@ -376,8 +376,10 @@ function SpeedModelCard({
 }) {
   const thinkRef = useRef<HTMLPreElement>(null);
   const stickBottomRef = useRef(true);
+  const thinkLastTopRef = useRef(0);
   const answerRef = useRef<HTMLDivElement>(null);
   const answerStickRef = useRef(true);
+  const answerLastTopRef = useRef(0);
   const [thinkOpen, setThinkOpen] = useState(true);
   const [outputOpen, setOutputOpen] = useState(true);
   const [answerExpanded, setAnswerExpanded] = useState(false);
@@ -397,20 +399,28 @@ function SpeedModelCard({
     const el = thinkRef.current;
     if (!el || !live || !stickBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
+    thinkLastTopRef.current = el.scrollTop;
   }, [activeCell?.thinkingText, live]);
 
   useEffect(() => {
-    if (!activeCell?.thinkingText) stickBottomRef.current = true;
+    if (!activeCell?.thinkingText) {
+      stickBottomRef.current = true;
+      thinkLastTopRef.current = 0;
+    }
   }, [activeCell?.thinkingText]);
 
   useEffect(() => {
     const el = answerRef.current;
     if (!el || !live || !answerStickRef.current) return;
     el.scrollTop = el.scrollHeight;
+    answerLastTopRef.current = el.scrollTop;
   }, [activeCell?.answerText, live]);
 
   useEffect(() => {
-    if (!activeCell?.answerText) answerStickRef.current = true;
+    if (!activeCell?.answerText) {
+      answerStickRef.current = true;
+      answerLastTopRef.current = 0;
+    }
   }, [activeCell?.answerText]);
 
   // 每次新一轮测速开始或切换档位时，确保思考过程与正文输出默认展开
@@ -597,7 +607,13 @@ function SpeedModelCard({
                   ref={thinkRef}
                   onScroll={(event) => {
                     const el = event.currentTarget;
-                    stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+                    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+                    if (el.scrollTop < thinkLastTopRef.current - 2 && gap > 24) {
+                      stickBottomRef.current = false;
+                    } else if (gap < 32) {
+                      stickBottomRef.current = true;
+                    }
+                    thinkLastTopRef.current = el.scrollTop;
                   }}
                   className="max-h-44 overflow-auto whitespace-pre-wrap px-3.5 py-3 font-mono text-xs leading-6 text-fg-muted"
                 >
@@ -653,7 +669,13 @@ function SpeedModelCard({
                   ref={answerRef}
                   onScroll={(event) => {
                     const el = event.currentTarget;
-                    answerStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+                    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+                    if (el.scrollTop < answerLastTopRef.current - 2 && gap > 24) {
+                      answerStickRef.current = false;
+                    } else if (gap < 32) {
+                      answerStickRef.current = true;
+                    }
+                    answerLastTopRef.current = el.scrollTop;
                   }}
                   className="md-body max-h-80 overflow-auto px-4 py-3 text-fg-strong"
                 >
