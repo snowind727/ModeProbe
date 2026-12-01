@@ -48,7 +48,7 @@ export interface ModelConfigView extends ModelConfig {
 
 export type CaseKind = "context-speed" | "visual" | "text";
 
-export type VisualRenderMode = "svg" | "html";
+export type VisualRenderMode = "svg" | "html" | "3d";
 
 export interface TestCase {
   id: string;

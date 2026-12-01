@@ -62,6 +62,7 @@ export function ModelRunCard({
   useEffect(() => {
     if (cell.status === "completed" && renderMode && visualCode) {
       setViewMode("preview");
+      setThinkOpen(false);
     }
   }, [cell.status, renderMode, visualCode]);
 
@@ -241,7 +242,7 @@ export function ModelRunCard({
             <div className="flex items-center justify-between gap-2 border-b border-line/70 bg-accent/[0.04] px-3.5 py-2 dark:border-white/[0.06] dark:bg-accent/[0.06]">
               <span className="inline-flex items-center gap-2 text-xs font-medium text-fg-strong">
                 <MessageSquareText size={13} className="text-accent" />
-                <span>{renderMode === "svg" ? "SVG 画布" : renderMode === "html" ? "HTML 实时预览" : "正文输出"}</span>
+                <span>{renderMode === "svg" ? "SVG 画布" : renderMode === "3d" ? "3D 交互预览" : renderMode === "html" ? "HTML 实时预览" : "正文输出"}</span>
               </span>
               <div className="flex items-center gap-1" data-export-ignore="true">
                 {((renderMode && visualCode) || (!renderMode && cell.answerText)) && (
@@ -280,7 +281,7 @@ export function ModelRunCard({
                 <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-all rounded-xl border border-line bg-surface/60 p-3 font-mono text-xs leading-6 text-fg dark:bg-ink/70">
                   {cell.answerText || (live ? "…" : "")}
                 </pre>
-              ) : renderMode && visualCode ? (
+              ) : renderMode && !live && visualCode ? (
                 <VisualStage mode={renderMode} code={visualCode} />
               ) : (
                 <div
@@ -330,7 +331,7 @@ export function ModelRunCard({
               <div className="flex items-center gap-2 text-sm font-medium text-fg-strong">
                 <span>{cell.modelName}</span>
                 <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] font-normal text-fg-muted">
-                  {renderMode ? (renderMode === "svg" ? "SVG" : "HTML") : "正文输出"}
+                  {renderMode ? renderMode.toUpperCase() : "正文输出"}
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -383,10 +384,10 @@ function VisualStage({ mode, code, fullHeight }: { mode: VisualRenderMode; code:
   }
   return (
     <iframe
-      title="HTML 实时预览"
+      title={mode === "3d" ? "3D 交互预览" : "HTML 实时预览"}
       sandbox="allow-scripts allow-forms allow-modals"
       srcDoc={code}
-      className={`w-full rounded-xl border border-line bg-white ${fullHeight ? "h-full" : "h-[460px]"}`}
+      className={`w-full rounded-xl border border-line ${mode === "3d" ? "bg-[#0b0f17]" : "bg-white"} ${fullHeight ? "h-full" : "h-[460px]"}`}
     />
   );
 }

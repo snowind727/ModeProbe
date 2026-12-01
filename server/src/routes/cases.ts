@@ -14,7 +14,7 @@ import {
 } from "../services/storage";
 
 const KINDS = new Set<CaseKind>(["context-speed", "visual", "text"]);
-const RENDER_MODES = new Set<VisualRenderMode>(["svg", "html"]);
+const RENDER_MODES = new Set<VisualRenderMode>(["svg", "html", "3d"]);
 
 function normalizeContextLengths(value: unknown): number[] {
   if (!Array.isArray(value)) return [...DEFAULT_CONTEXT_LENGTHS];

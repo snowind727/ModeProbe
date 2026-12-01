@@ -489,6 +489,7 @@ export function CasesPage({ cases, onChanged, onRun }: Props) {
                   >
                     <option value="svg">{RENDER_MODE_LABELS.svg}</option>
                     <option value="html">{RENDER_MODE_LABELS.html}</option>
+                    <option value="3d">{RENDER_MODE_LABELS["3d"]}</option>
                   </select>
                 </Field>
               ) : editor.kind === "context-speed" ? (

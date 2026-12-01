@@ -169,28 +169,16 @@ function TokenTile({ metrics }: { metrics?: SpeedMetrics }) {
         <span className="shrink-0 text-fg-faint">
           <Layers size={12} />
         </span>
-        <span>Token</span>
+        <span>Token 输出｜思考</span>
       </span>
       {metrics ? (
-        <div className="mt-2 flex flex-wrap items-baseline gap-x-1 gap-y-0.5 whitespace-nowrap font-mono tabular-nums">
-          <span className="inline-flex items-baseline gap-0.5">
-            <span className="text-base font-semibold leading-none tracking-tight text-fg-strong sm:text-[18px]">
-              {prefix}
-              {metrics.answerTokens}
-            </span>
-            <span className="text-[11px] text-fg-muted">输出</span>
+        <div className="mt-2 flex items-baseline gap-1 whitespace-nowrap font-mono text-lg font-semibold leading-none tracking-tight tabular-nums text-fg-strong sm:text-[19px]">
+          <span>
+            {prefix}
+            {metrics.answerTokens}
           </span>
-          {metrics.thinkingTokens > 0 && (
-            <>
-              <span className="text-[11px] text-fg-faint">｜</span>
-              <span className="inline-flex items-baseline gap-0.5">
-                <span className="text-sm font-semibold leading-none text-amber-600 dark:text-amber-300">
-                  {metrics.thinkingTokens}
-                </span>
-                <span className="text-[11px] text-fg-muted">思考</span>
-              </span>
-            </>
-          )}
+          <span className="text-sm font-normal text-fg-faint">｜</span>
+          <span>{metrics.thinkingTokens}</span>
         </div>
       ) : (
         <div className="mt-2 font-mono text-lg font-semibold leading-none text-fg-strong sm:text-[19px]">—</div>

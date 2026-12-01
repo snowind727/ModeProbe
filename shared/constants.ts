@@ -18,6 +18,7 @@ export const CASE_KIND_ORDER: CaseKind[] = ["context-speed", "visual", "text"];
 export const RENDER_MODE_LABELS: Record<VisualRenderMode, string> = {
   svg: "SVG 矢量画布",
   html: "HTML 交互页面",
+  "3d": "3D 交互画面",
 };
 
 export const CONTEXT_TIERS: Array<{ tokens: number; label: string }> = [
