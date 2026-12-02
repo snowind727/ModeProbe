@@ -41,8 +41,8 @@ export function App() {
   return (
     <div className="flex min-h-full flex-col bg-ink text-fg">
       <header className="sticky top-0 z-20 bg-ink/80 backdrop-blur-md">
-        <div className="mx-auto grid max-w-6xl grid-cols-[1fr_auto_1fr] items-center gap-3 px-6 py-4 lg:px-8">
-          <div className="flex items-center">
+        <div className="mp-workspace grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 py-4 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+          <div className="flex min-w-0 items-center">
             <button
               type="button"
               onClick={() => setTab("arena")}
@@ -64,7 +64,7 @@ export function App() {
 
           <nav
             aria-label="主导航"
-            className="inline-flex items-center gap-1 rounded-full border border-line/80 bg-surface/85 p-1 shadow-[0_2px_10px_rgba(15,23,42,0.05)] backdrop-blur-md dark:border-white/[0.08] dark:bg-panel/90 dark:shadow-[0_4px_18px_rgba(0,0,0,0.35)]"
+            className="order-3 col-span-2 inline-flex min-w-0 max-w-full items-center gap-1 overflow-x-auto justify-self-center rounded-full border border-line/80 bg-surface/85 p-1 shadow-[0_2px_10px_rgba(15,23,42,0.05)] backdrop-blur-md lg:order-none lg:col-span-1 dark:border-white/[0.08] dark:bg-panel/90 dark:shadow-[0_4px_18px_rgba(0,0,0,0.35)]"
           >
             <NavPill active={tab === "arena" && !historyOpen} icon={<Gauge size={14} />} onClick={() => { setHistoryOpen(false); setTab("arena"); }}>
               评测台
@@ -94,7 +94,7 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-6 pb-10 pt-2 lg:px-8">
+      <main className="mp-workspace min-w-0 flex-1 pb-10 pt-2">
         {error && (
           <p className="mb-4 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-sm text-rose-700 dark:border-rose-400/25 dark:bg-rose-500/10 dark:text-rose-200">
             {error}
@@ -143,7 +143,7 @@ function NavPill({ active, icon, onClick, children }: { active: boolean; icon: R
     <button
       type="button"
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] transition-all ${
+      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] transition-all ${
         active
           ? "bg-panel font-medium text-fg-strong shadow-[0_1px_4px_rgba(15,23,42,0.08)] dark:bg-white/[0.12] dark:text-white dark:shadow-none"
           : "text-fg-muted hover:text-fg-strong"

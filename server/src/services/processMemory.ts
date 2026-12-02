@@ -1,11 +1,14 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import type { SpeedMetrics } from "../../../shared/types";
 
 const execFileAsync = promisify(execFile);
 
 export interface ProcessMemorySample {
   processMemoryMb: number | null;
   processMemoryDeltaMb: number | null;
+  processMemoryBaselineMb?: number | null;
+  processMemorySource?: SpeedMetrics["processMemorySource"];
 }
 
 export interface MemorySampler {
@@ -20,7 +23,7 @@ function parseLocalPort(baseUrl: string): number | null {
   try {
     const parsed = new URL(baseUrl);
     const host = parsed.hostname.toLowerCase();
-    if (!["127.0.0.1", "localhost", "0.0.0.0", "::1"].includes(host)) return null;
+    if (!["127.0.0.1", "localhost", "0.0.0.0", "::1", "[::1]"].includes(host)) return null;
     if (parsed.port) {
       const num = Number(parsed.port);
       return Number.isInteger(num) && num > 0 ? num : null;
@@ -38,10 +41,14 @@ async function findListenerPids(port: number): Promise<number[]> {
       ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"],
       { timeout: 2000 },
     );
-    return stdout
-      .split(/\s+/)
-      .map((item) => Number(item.trim()))
-      .filter((pid) => Number.isInteger(pid) && pid > 0);
+    return [
+      ...new Set(
+        stdout
+          .split(/\s+/)
+          .map((item) => Number(item.trim()))
+          .filter((pid) => Number.isInteger(pid) && pid > 0),
+      ),
+    ];
   } catch {
     return [];
   }
@@ -91,61 +98,63 @@ async function readProcessTree(rootPids: number[]): Promise<ProcessTreeSnapshot>
 
     return {
       pids: [...visited],
-      rssTotalMb: totalKb > 0 ? round1(totalKb / 1024) : null,
+      rssTotalMb: totalKb > 0 ? totalKb / 1024 : null,
     };
   } catch {
     return { pids: rootPids, rssTotalMb: null };
   }
 }
 
-function parseTopMemoryToMb(raw: string): number | null {
-  const match = raw.trim().match(/^(\d+(?:\.\d+)?)\s*([BKMGT])[+-]?$/i);
-  if (!match) return null;
-  const value = Number(match[1]);
-  if (!Number.isFinite(value)) return null;
-  const unit = match[2].toUpperCase();
-  if (unit === "T") return value * 1024 * 1024;
-  if (unit === "G") return value * 1024;
-  if (unit === "M") return value;
-  if (unit === "K") return value / 1024;
-  return value / (1024 * 1024);
-}
+// proc_pid_rusage(RUSAGE_INFO_V0) reports phys_footprint in bytes. Unlike top's
+// human-readable MEM column, it preserves small changes in multi-GB processes.
+// Ignore child PIDs that exit between ps and rusage (ESRCH) instead of dropping the whole sample.
+const DARWIN_FOOTPRINT_SCRIPT = `
+import ctypes, errno, json, sys
+class RUsage(ctypes.Structure):
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(name, ctypes.c_uint64) for name in (
+        "user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins",
+        "wired_size", "resident_size", "phys_footprint", "proc_start_abstime", "proc_exit_abstime")]
+lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+lib.proc_pid_rusage.restype = ctypes.c_int
+root_count = int(sys.argv[1])
+pids = [int(x) for x in sys.argv[2:]]
+total = 0
+root_ok = 0
+for idx, pid in enumerate(pids):
+    usage = RUsage()
+    ctypes.set_errno(0)
+    if lib.proc_pid_rusage(pid, 0, ctypes.byref(usage)) != 0:
+        if ctypes.get_errno() == errno.ESRCH and idx >= root_count:
+            continue
+        print("null")
+        sys.exit(0)
+    if idx < root_count:
+        root_ok += 1
+    total += usage.phys_footprint
+print(json.dumps(total) if root_ok > 0 else "null")
+`;
 
-async function readDarwinFootprintMb(pids: number[]): Promise<number | null> {
-  if (process.platform !== "darwin" || !pids.length) return null;
-  const targetPids = pids.slice(0, 32);
-  const pidSet = new Set(targetPids);
-  const args = ["-l", "1", "-stats", "pid,mem", ...targetPids.flatMap((pid) => ["-pid", String(pid)])];
-  try {
-    const { stdout } = await execFileAsync("/usr/bin/top", args, {
-      timeout: 3000,
-      maxBuffer: 2 * 1024 * 1024,
-    });
-    const lines = stdout.split("\n");
-    let inTable = false;
-    let totalMb = 0;
-    let matched = 0;
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!inTable) {
-        if (/^PID\s+MEM\b/i.test(trimmed)) inTable = true;
-        continue;
-      }
-      if (!trimmed) continue;
-      const parts = trimmed.split(/\s+/);
-      if (parts.length < 2) continue;
-      const pid = Number(parts[0]);
-      if (!pidSet.has(pid)) continue;
-      const mb = parseTopMemoryToMb(parts[1]);
-      if (mb != null) {
-        totalMb += mb;
-        matched += 1;
-      }
+let darwinPython: string | undefined;
+
+async function readDarwinFootprintMb(pids: number[], rootCount: number): Promise<number | null> {
+  if (process.platform !== "darwin" || !pids.length || rootCount <= 0) return null;
+  const candidates = darwinPython ? [darwinPython] : ["/usr/bin/python3", "python3"];
+  for (const python of candidates) {
+    try {
+      const { stdout } = await execFileAsync(
+        python, ["-c", DARWIN_FOOTPRINT_SCRIPT, String(rootCount), ...pids.map(String)],
+        { timeout: 2000, maxBuffer: 64 * 1024 },
+      );
+      const bytes: unknown = JSON.parse(stdout);
+      if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return null;
+      darwinPython = python;
+      return bytes / (1024 * 1024);
+    } catch {
+      // Without a usable Python/libproc bridge, baseline selection falls back to RSS.
     }
-    return matched > 0 ? round1(totalMb) : null;
-  } catch {
-    return null;
   }
+  return null;
 }
 
 interface DualMemoryReading {
@@ -153,87 +162,60 @@ interface DualMemoryReading {
   rssMb: number | null;
 }
 
-async function sampleDualMemory(rootPids: number[]): Promise<DualMemoryReading> {
+async function sampleDualMemory(rootPids: number[], readFootprint = true): Promise<DualMemoryReading> {
   const tree = await readProcessTree(rootPids);
   if (!tree.pids.length) return { footprintMb: null, rssMb: null };
-  const footprintMb = await readDarwinFootprintMb(tree.pids);
+  const footprintMb = readFootprint ? await readDarwinFootprintMb(tree.pids, rootPids.length) : null;
   return { footprintMb, rssMb: tree.rssTotalMb };
 }
 
 /**
- * 采样本地推理引擎进程树在单次任务期间的内存增量（peak - baseline）与总峰值。
- * macOS 优先用 phys_footprint（包含 Metal/MLX 显存）；若大内存下 top 取整导致增量为 0，
- * 自动补充 RSS 细粒度增量，避免小幅增长被取整吞掉。
+ * 请求前（开启预热时已加载模型）的内存作为基线，记录请求期间的峰值增量。
+ * 基线与峰值固定使用同一种口径；中途采样失败不切换到 RSS，也不将缺失值当作 0。
  */
 export async function startProcessMemorySampler(baseUrl: string, isLocal: boolean): Promise<MemorySampler> {
-  if (!isLocal) {
-    return { stop: async () => ({ processMemoryMb: null, processMemoryDeltaMb: null }) };
-  }
-  const port = parseLocalPort(baseUrl);
-  if (!port) {
-    return { stop: async () => ({ processMemoryMb: null, processMemoryDeltaMb: null }) };
-  }
+  const empty: ProcessMemorySample = { processMemoryMb: null, processMemoryDeltaMb: null };
+  const port = isLocal ? parseLocalPort(baseUrl) : null;
+  if (!port) return { stop: async () => empty };
   const pids = await findListenerPids(port);
-  if (!pids.length) {
-    return { stop: async () => ({ processMemoryMb: null, processMemoryDeltaMb: null }) };
-  }
+  if (!pids.length) return { stop: async () => empty };
 
   const base = await sampleDualMemory(pids);
-  let peakFootprint = base.footprintMb;
-  let peakRss = base.rssMb;
-  let stopped = false;
-  let inflight = false;
+  const source = base.footprintMb != null ? "footprint" : "rss";
+  const baselineMb = source === "footprint" ? base.footprintMb : base.rssMb;
+  if (baselineMb == null) return { stop: async () => empty };
+  let peakMb = baselineMb;
+  let pending: Promise<void> | null = null;
+  let stopPromise: Promise<ProcessMemorySample> | undefined;
 
-  const absorb = (reading: DualMemoryReading) => {
-    if (reading.footprintMb != null && (peakFootprint == null || reading.footprintMb > peakFootprint)) {
-      peakFootprint = reading.footprintMb;
-    }
-    if (reading.rssMb != null && (peakRss == null || reading.rssMb > peakRss)) {
-      peakRss = reading.rssMb;
-    }
+  const sample = async () => {
+    const reading = await sampleDualMemory(pids, source === "footprint");
+    const mb = source === "footprint" ? reading.footprintMb : reading.rssMb;
+    if (mb != null) peakMb = Math.max(peakMb, mb);
   };
-
-  const sampleOnce = async () => {
-    if (stopped || inflight) return;
-    inflight = true;
-    try {
-      absorb(await sampleDualMemory(pids));
-    } finally {
-      inflight = false;
-    }
-  };
-
   const timer = setInterval(() => {
-    void sampleOnce();
-  }, 300);
+    if (pending) return;
+    pending = sample().catch(() => {}).finally(() => { pending = null; });
+  }, 200);
+  timer.unref?.();
 
   return {
-    stop: async () => {
-      stopped = true;
-      clearInterval(timer);
-      absorb(await sampleDualMemory(pids));
-
-      const processMemoryMb = peakFootprint ?? peakRss;
-      if (processMemoryMb == null) {
-        return { processMemoryMb: null, processMemoryDeltaMb: null };
+    stop: () => {
+      if (!stopPromise) {
+        clearInterval(timer);
+        stopPromise = (async () => {
+          // Include the last in-flight reading before finalizing the result.
+          await pending;
+          await sample().catch(() => {});
+          return {
+            processMemoryMb: round1(peakMb),
+            processMemoryDeltaMb: round1(Math.max(0, peakMb - baselineMb)),
+            processMemoryBaselineMb: round1(baselineMb),
+            processMemorySource: source,
+          };
+        })();
       }
-
-      const footprintDelta =
-        peakFootprint != null && base.footprintMb != null
-          ? round1(Math.max(0, peakFootprint - base.footprintMb))
-          : null;
-      const rssDelta =
-        peakRss != null && base.rssMb != null
-          ? round1(Math.max(0, peakRss - base.rssMb))
-          : null;
-
-      // 若 phys_footprint 因超过 10G 被 top 取整为 0 增量，则用细粒度 RSS 增量兜底
-      const processMemoryDeltaMb =
-        footprintDelta != null && (footprintDelta > 0 || rssDelta == null)
-          ? footprintDelta
-          : rssDelta ?? footprintDelta;
-
-      return { processMemoryMb, processMemoryDeltaMb };
+      return stopPromise;
     },
   };
 }

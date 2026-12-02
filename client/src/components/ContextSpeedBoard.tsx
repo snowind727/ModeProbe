@@ -19,6 +19,7 @@ interface Props {
   locals: Record<string, boolean>;
   engines?: Record<string, InferenceEngine | undefined>;
   manual?: boolean;
+  running?: boolean;
   runningModelId?: string | null;
   onRunModel?: (modelId: string) => void;
   onStopModel?: (modelId: string) => void;
@@ -30,7 +31,7 @@ const METRIC_TABS: Array<{ id: MetricTab; label: string; unit: string }> = [
   { id: "decode", label: "Token 输出速度", unit: "tok/s" },
   { id: "prefill", label: "预填充速度", unit: "tok/s" },
   { id: "ttft", label: "首字延迟", unit: "ms" },
-  { id: "memory", label: "内存增量", unit: "MB" },
+  { id: "memory", label: "任务内存增量", unit: "MB" },
 ];
 
 function extractMetric(cell: SpeedCell | undefined, tab: MetricTab): number | null {
@@ -75,6 +76,7 @@ export function ContextSpeedBoard({
   locals,
   engines,
   manual,
+  running,
   runningModelId,
   onRunModel,
   onStopModel,
@@ -221,8 +223,8 @@ export function ContextSpeedBoard({
               bestByLength={bestByLength}
               manual={manual}
               isThisRunning={runningModelId === model.id}
-              runDisabled={!!runningModelId && runningModelId !== model.id}
-              onRun={manual && onRunModel ? () => onRunModel(model.id) : undefined}
+              runDisabled={!!running || (!!runningModelId && runningModelId !== model.id)}
+              onRun={onRunModel ? () => onRunModel(model.id) : undefined}
               onStop={onStopModel ? () => onStopModel(model.id) : undefined}
             />
           );
@@ -264,7 +266,7 @@ export function ContextSpeedBoard({
           {allValues.length === 0 ? (
             <div className="flex h-48 items-center justify-center rounded-xl border border-dashed border-line bg-surface/40 text-xs text-fg-faint">
               {activeTab === "memory"
-                ? "等待本地推理内存增量数据（云端模型不采集本机内存）"
+                ? "等待本地推理任务内存增量数据（云端模型不采集本机内存）"
                 : `等待 ${currentTab.label} 数据生成…`}
             </div>
           ) : (
@@ -341,6 +343,11 @@ export function ContextSpeedBoard({
             </svg>
           )}
         </div>
+        {activeTab === "memory" && (
+          <p className="mt-3 text-[11px] leading-5 text-fg-muted">
+            请求期间采样峰值减去请求前基线；开启预热以排除模型加载。已缓存的 KV 和内存池复用不会产生新的增量，共享服务的其他请求也可能影响结果。标有 RSS 的结果使用常驻内存口径，旧采样记录建议重跑。
+          </p>
+        )}
       </section>
       )}
     </div>
@@ -504,7 +511,7 @@ function SpeedModelCard({
             >
               <Square size={10} /> 停止
             </button>
-          ) : manual && onRun && !isThisRunning ? (
+          ) : (manual || cardStatus === "error") && onRun && !isThisRunning ? (
             <button
               type="button"
               data-export-ignore="true"
@@ -517,7 +524,7 @@ function SpeedModelCard({
               }`}
             >
               {hasStarted ? <RotateCcw size={11} /> : <Play size={11} />}
-              {hasStarted ? "重跑" : "运行"}
+              {cardStatus === "error" ? "重试" : hasStarted ? "重跑" : "运行"}
             </button>
           ) : null}
           <span
@@ -568,7 +575,6 @@ function SpeedModelCard({
                 hotTtft={hotTtft}
                 hotDecode={hotDecode}
                 hotPrefill={hotPrefill}
-                showMemoryDelta
               />
               {cell.status === "warming_up" && (
                 <p className="pt-1.5 text-xs text-amber-700 dark:text-amber-200/80">正在预热显存…</p>

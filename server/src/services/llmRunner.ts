@@ -2,7 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import { Readable } from "node:stream";
 import type { ApiProtocol, DiscoveredModel, ModelConfig, RunAttachment, SpeedMetrics, TestCase } from "../../../shared/types";
-import { startProcessMemorySampler } from "./processMemory";
+import { startProcessMemorySampler, type ProcessMemorySample } from "./processMemory";
 import { buildChatRequest, protocolPingRequest, readProtocolEvent } from "./protocols";
 
 export interface ChatRunOutput {
@@ -153,6 +153,8 @@ export function buildMetrics(input: {
   usage: UsageInfo | null;
   processMemoryMb: number | null;
   processMemoryDeltaMb: number | null;
+  processMemoryBaselineMb?: number | null;
+  processMemorySource?: SpeedMetrics["processMemorySource"];
 }): SpeedMetrics {
   const estThinking = estimateTokens(input.thinkingText);
   const estAnswer = estimateTokens(input.answerText);
@@ -220,6 +222,8 @@ export function buildMetrics(input: {
     e2eTokensPerSec,
     processMemoryMb: input.processMemoryMb,
     processMemoryDeltaMb: input.processMemoryDeltaMb,
+    processMemoryBaselineMb: input.processMemoryBaselineMb,
+    processMemorySource: input.processMemorySource,
   };
 }
 
@@ -255,11 +259,10 @@ export function averageMetrics(list: SpeedMetrics[]): SpeedMetrics {
     if (!values.length) return null;
     return finite1(values.reduce((sum, value) => sum + value, 0) / values.length);
   };
-  const maxNull = (pick: (item: SpeedMetrics) => number | null) => {
-    const values = list.map(pick).filter((value): value is number => value != null && Number.isFinite(value));
-    if (!values.length) return null;
-    return finite1(Math.max(...values));
-  };
+  // Keep the peak, baseline and source from the attempt with the greatest delta.
+  const memorySample = list.reduce((best, item) =>
+    (item.processMemoryDeltaMb ?? -1) > (best.processMemoryDeltaMb ?? -1) ? item : best,
+  );
   return {
     ttftMs: meanNull((item) => item.ttftMs),
     thinkingMs: meanNull((item) => item.thinkingMs),
@@ -273,8 +276,10 @@ export function averageMetrics(list: SpeedMetrics[]): SpeedMetrics {
     prefillTokensPerSec: meanFloatNull((item) => item.prefillTokensPerSec),
     decodeTokensPerSec: finite1(mean((item) => item.decodeTokensPerSec)),
     e2eTokensPerSec: finite1(mean((item) => item.e2eTokensPerSec)),
-    processMemoryMb: maxNull((item) => item.processMemoryMb),
-    processMemoryDeltaMb: maxNull((item) => item.processMemoryDeltaMb),
+    processMemoryMb: memorySample.processMemoryMb,
+    processMemoryDeltaMb: memorySample.processMemoryDeltaMb,
+    processMemoryBaselineMb: memorySample.processMemoryBaselineMb,
+    processMemorySource: memorySample.processMemorySource,
   };
 }
 
@@ -635,7 +640,7 @@ export async function runChat(opts: RunChatOptions): Promise<ChatRunOutput> {
       opts.onDelta?.({ answer: leftover.answer });
     }
     const tEnd = performance.now();
-    const mem = await sampler.stop().catch(() => ({ processMemoryMb: null, processMemoryDeltaMb: null }));
+    const mem: ProcessMemorySample = await sampler.stop().catch(() => ({ processMemoryMb: null, processMemoryDeltaMb: null }));
     const metrics = buildMetrics({
       tStart: acc.tStart,
       tFirst: acc.tFirst,
@@ -648,6 +653,8 @@ export async function runChat(opts: RunChatOptions): Promise<ChatRunOutput> {
       usage: acc.usage,
       processMemoryMb: mem.processMemoryMb,
       processMemoryDeltaMb: mem.processMemoryDeltaMb,
+      processMemoryBaselineMb: mem.processMemoryBaselineMb,
+      processMemorySource: mem.processMemorySource,
     });
     return {
       thinkingText: acc.thinkingText,

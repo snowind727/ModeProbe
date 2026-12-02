@@ -89,6 +89,22 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Match the reference's 82% desktop content width; smoothly reduce gutters to
+   16px in narrow windows. Keep the same edges for navigation and the workspace. */
+.mp-workspace {
+  --mp-workspace-gutter: clamp(1rem, calc(25vw - 11rem), 9vw);
+  width: calc(100% - var(--mp-workspace-gutter) - var(--mp-workspace-gutter));
+  max-width: 104rem;
+  margin-inline: auto;
+}
+
+/* Wider comparison cards should not produce excessively long lines of prose. */
+.mp-reading-column {
+  width: 100%;
+  max-width: 88ch;
+  margin-inline: auto;
+}
+
 button,
 input,
 textarea,
@@ -121,11 +137,13 @@ select {
   color: rgb(var(--mp-fg));
 }
 
-.md-body > :first-child {
+.md-body > :first-child,
+.mp-reading-column > :first-child {
   margin-top: 0;
 }
 
-.md-body > :last-child {
+.md-body > :last-child,
+.mp-reading-column > :last-child {
   margin-bottom: 0;
 }
 

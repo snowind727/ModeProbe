@@ -16,6 +16,7 @@ import { Check, ChevronDown, Eye, FileText, Flame, Play, Plus, Search, Square, U
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api, streamRun } from "../api/client";
 import { ContextSpeedBoard } from "../components/ContextSpeedBoard";
+import { EngineTag } from "../components/EngineTag";
 import { ModelRunCard } from "../components/ModelRunCard";
 import { cellKey } from "../lib/format";
 
@@ -344,11 +345,13 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
     const finished = viewCells.filter((cell) => cell.metrics && cell.status === "completed");
     let ttft = Number.POSITIVE_INFINITY;
     let speed = -1;
+    let prefill = -1;
     for (const cell of finished) {
       if (cell.metrics?.ttftMs != null) ttft = Math.min(ttft, cell.metrics.ttftMs);
       if (cell.metrics) speed = Math.max(speed, cell.metrics.decodeTokensPerSec);
+      if (cell.metrics?.prefillTokensPerSec != null) prefill = Math.max(prefill, cell.metrics.prefillTokensPerSec);
     }
-    return { ttft, speed, comparable: new Set(finished.map((cell) => cell.modelId)).size > 1 };
+    return { ttft, speed, prefill, comparable: new Set(finished.map((cell) => cell.modelId)).size > 1 };
   }, [viewCells]);
 
   function findOption(providerId: string, modelId: string): { provider?: ModelConfigView; option?: DiscoveredModel } {
@@ -548,6 +551,10 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
 
   async function runSingleModel(modelId: string) {
     if (!runMeta || running) return;
+    if (runMeta.attachmentNames?.length && !runMeta.attachments?.length) {
+      setError("历史记录未保存原文档，请重新上传文档后再测");
+      return;
+    }
     const target = runMeta.targetsByModelId[modelId];
     if (!target) {
       setError("该记录缺少运行配置，请重新点击「开始评测」");
@@ -979,7 +986,10 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
                             onClick={() => pickModel(provider.id, item)}
                             className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg transition-colors hover:bg-surface dark:hover:bg-white/[0.06]"
                           >
-                            <span className="truncate font-mono">{item.name}</span>
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate font-mono">{item.name}</span>
+                              <EngineTag engine={item.engine} />
+                            </span>
                             {already && <span className="shrink-0 text-[10px] text-fg-faint">已选</span>}
                           </button>
                         );
@@ -1141,8 +1151,13 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
               locals={locals}
               engines={engines}
               manual={runMeta.executionMode === "manual"}
+              running={running}
               runningModelId={runningModelId}
-              onRunModel={(id) => void runSingleModel(id)}
+              onRunModel={
+                runMeta.attachmentNames?.length && !runMeta.attachments?.length
+                  ? undefined
+                  : (id) => void runSingleModel(id)
+              }
               onStopModel={(id) => void stopModel(id)}
             />
           ) : (
@@ -1165,9 +1180,15 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
                   renderMode={runMeta.renderMode}
                   highlightTtft={best.comparable && cell.metrics?.ttftMs === best.ttft}
                   highlightDecode={best.comparable && cell.metrics?.decodeTokensPerSec === best.speed}
-                  onRun={runMeta.executionMode === "manual" ? () => void runSingleModel(cell.modelId) : undefined}
+                  highlightPrefill={best.comparable && cell.metrics?.prefillTokensPerSec === best.prefill}
+                  onRun={
+                    !(runMeta.attachmentNames?.length && !runMeta.attachments?.length) &&
+                    (runMeta.executionMode === "manual" || cell.status === "error")
+                      ? () => void runSingleModel(cell.modelId)
+                      : undefined
+                  }
                   onStop={() => void stopModel(cell.modelId)}
-                  runDisabled={running && runningModelId !== cell.modelId}
+                  runDisabled={running}
                 />
               ))}
             </div>

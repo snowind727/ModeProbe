@@ -86,8 +86,12 @@ export interface SpeedMetrics {
   e2eTokensPerSec: number;
   /** 本地推理引擎进程树峰值物理内存（MB），云端模型为 null。 */
   processMemoryMb: number | null;
-  /** 相比本轮请求开始前的进程内存增量（MB），云端模型为 null。 */
+  /** 请求期间进程内存峰值减去请求前基线（MB）；开启预热时基线已包含模型加载。 */
   processMemoryDeltaMb: number | null;
+  /** 与峰值采用相同口径的请求前基线（MB），旧记录可能缺失。 */
+  processMemoryBaselineMb?: number | null;
+  /** macOS 字节级物理占用，或不支持时的 RSS；旧记录可能缺失。 */
+  processMemorySource?: "footprint" | "rss";
 }
 
 export interface CaseModelRunResult {

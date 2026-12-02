@@ -10,7 +10,6 @@ interface Props {
   hotTtft?: boolean;
   hotDecode?: boolean;
   hotPrefill?: boolean;
-  showMemoryDelta?: boolean;
 }
 
 function splitMs(ms?: number | null): { num: string; unit: string } {
@@ -27,17 +26,19 @@ function splitSpeed(value?: number | null, estimated?: boolean, decimals = 1): {
   };
 }
 
-function splitMemoryDelta(deltaMb?: number | null): {
+function splitMemory(mb?: number | null, delta = false): {
   num: string;
   unit: string;
 } {
-  if (deltaMb == null || !Number.isFinite(deltaMb)) {
+  if (mb == null || !Number.isFinite(mb)) {
     return { num: "—", unit: "" };
   }
-  const safe = Math.max(0, deltaMb);
-  const num = safe === 0 ? "0" : safe >= 1024 ? `+${(safe / 1024).toFixed(2)}` : `+${Math.round(safe)}`;
-  const unit = safe >= 1024 ? "GB" : "MB";
-  return { num, unit };
+  const safe = Math.max(0, mb);
+  if (safe >= 1024) {
+    return { num: `${delta ? "+" : ""}${(safe / 1024).toFixed(2)}`, unit: "GB" };
+  }
+  const rounded = Math.round(safe);
+  return { num: `${delta && rounded > 0 ? "+" : ""}${rounded}`, unit: "MB" };
 }
 
 export function MetricsGrid({
@@ -55,7 +56,13 @@ export function MetricsGrid({
   const prefill = splitSpeed(metrics?.prefillTokensPerSec, estimated, 0);
   const total = splitMs(metrics?.totalMs);
   const memory = isLocal
-    ? splitMemoryDelta(metrics?.processMemoryDeltaMb)
+    ? splitMemory(metrics?.processMemoryMb)
+    : { num: "—", unit: "" };
+  const memoryBaseline = isLocal
+    ? splitMemory(metrics?.processMemoryBaselineMb)
+    : { num: "—", unit: "" };
+  const memoryDelta = isLocal
+    ? splitMemory(metrics?.processMemoryDeltaMb, true)
     : { num: "—", unit: "" };
 
   return (
@@ -95,9 +102,16 @@ export function MetricsGrid({
       <TokenTile metrics={metrics} />
       <KpiTile
         icon={<MemoryStick size={12} />}
-        label="内存增量"
-        num={memory.num}
-        unit={memory.unit}
+        label="任务内存增量"
+        num={memoryDelta.num}
+        unit={memoryDelta.unit}
+        sub={isLocal && metrics?.processMemorySource === "rss" ? "RSS" : undefined}
+        detail={memoryBaseline.num !== "—"
+          ? `请求前 ${memoryBaseline.num} ${memoryBaseline.unit}`
+          : memoryDelta.num !== "—" ? "旧采样，建议重跑" : undefined}
+        title={isLocal
+          ? `任务内存增量 = 请求期间的采样峰值 − 请求前基线。开启预热可先加载模型，排除模型加载的增长。已存在的 KV 缓存和内存池计入基线，复用它们不产生新的内存增量。共享服务的其他请求也可能影响结果。进程峰值：${memory.num} ${memory.unit}。${metrics?.processMemorySource === "rss" ? "当前使用 RSS，可能无法完整反映 Metal/MLX 分配。" : !metrics?.processMemorySource ? "旧记录使用旧采样方式，需重新评测以获得字节级采样结果。" : "macOS 使用字节级物理内存采样。"}`
+          : "云端模型不采集本机进程内存。"}
       />
     </div>
   );
@@ -111,6 +125,8 @@ function KpiTile({
   sub,
   hot,
   primary,
+  detail,
+  title,
 }: {
   icon: ReactNode;
   label: string;
@@ -119,9 +135,12 @@ function KpiTile({
   sub?: string;
   hot?: boolean;
   primary?: boolean;
+  detail?: string;
+  title?: string;
 }) {
   return (
     <div
+      title={title}
       className={`flex min-w-0 flex-col justify-between rounded-xl border px-3 py-2.5 transition-colors ${
         hot
           ? "border-emerald-400/45 bg-emerald-500/[0.07] dark:border-emerald-400/35 dark:bg-emerald-400/[0.08]"
@@ -157,6 +176,7 @@ function KpiTile({
         </span>
         {unit && <span className="font-mono text-[11px] font-normal text-fg-muted">{unit}</span>}
       </div>
+      {detail && <div className="mt-1.5 text-[10px] tabular-nums text-fg-muted">{detail}</div>}
     </div>
   );
 }

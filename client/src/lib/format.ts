@@ -105,7 +105,7 @@ export function buildMarkdownReport(title: string, rows: ReportRow[]): string {
     "首字延迟",
     "预填充速度",
     "Token 输出速度",
-    "内存增量",
+    "任务内存增量",
     "总耗时",
   ];
   const sep = header.map(() => "---");

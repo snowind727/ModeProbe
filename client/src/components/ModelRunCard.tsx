@@ -15,6 +15,7 @@ interface Props {
   renderMode?: VisualRenderMode;
   highlightTtft?: boolean;
   highlightDecode?: boolean;
+  highlightPrefill?: boolean;
   onRun?: () => void;
   onStop?: () => void;
   runDisabled?: boolean;
@@ -37,6 +38,7 @@ export function ModelRunCard({
   renderMode,
   highlightTtft,
   highlightDecode,
+  highlightPrefill,
   onRun,
   onStop,
   runDisabled,
@@ -161,7 +163,7 @@ export function ModelRunCard({
                 }`}
               >
                 {cell.status === "pending" ? <Play size={11} /> : <RotateCcw size={11} />}
-                {cell.status === "pending" ? "运行" : "重跑"}
+                {cell.status === "pending" ? "运行" : cell.status === "error" ? "重试" : "重跑"}
               </button>
             ) : null}
             <span
@@ -187,6 +189,7 @@ export function ModelRunCard({
             compact={compact}
             hotTtft={highlightTtft}
             hotDecode={highlightDecode}
+            hotPrefill={highlightPrefill}
           />
           {cell.status === "warming_up" && (
             <p className="pt-2 text-xs text-amber-700 dark:text-amber-200/80">正在预热显存…</p>
@@ -304,7 +307,9 @@ export function ModelRunCard({
                         {cell.answerText}
                       </pre>
                     ) : (
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{cell.answerText}</ReactMarkdown>
+                      <div className="mp-reading-column">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{cell.answerText}</ReactMarkdown>
+                      </div>
                     )
                   ) : (
                     <span className="text-sm text-fg-faint">{live ? "生成中…" : "暂无输出"}</span>
