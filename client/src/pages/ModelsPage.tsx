@@ -132,12 +132,8 @@ export function ModelsPage({ models, onChanged }: Props) {
         isLocal: draft.isLocal,
         baseUrl: draft.baseUrl.trim(),
         apiKey: draft.apiKey,
-        models: draft.models.map((item) => ({
-          ...item,
-          contextWindow: item.contextWindow ?? 262144,
-          maxTokens: item.maxTokens ?? 32768,
-        })),
-        defaultParams: { temperature: 0.3, maxTokens: 1024, timeoutSec: 0 },
+        models: draft.models,
+        defaultParams: { temperature: 0.3, timeoutSec: 0 },
       };
       if (draft.creating) await api.createModel(body);
       else await api.updateModel(draft.id, body);
@@ -331,12 +327,13 @@ function ModelFields({ model, protocol, onChange, onRemove }: { model: Discovere
       {open && <div className="mt-3 px-1">
       <div className="grid gap-3 md:grid-cols-2">
         <label className="text-xs text-fg-muted">上下文窗口
-          <input type="number" value={model.contextWindow ?? 262144} onChange={(event) => onChange({ ...model, contextWindow: Number(event.target.value) })} className={inputCls} />
+          <input type="number" min="1" step="1" value={model.contextWindow ?? ""} placeholder="模型默认值" onChange={(event) => onChange({ ...model, contextWindow: event.target.value ? Number(event.target.value) : undefined })} className={inputCls} />
         </label>
         <label className="text-xs text-fg-muted">最大输出 token 数
-          <input type="number" value={model.maxTokens ?? 32768} onChange={(event) => onChange({ ...model, maxTokens: Number(event.target.value) })} className={inputCls} />
+          <input type="number" min="1" step="1" value={model.maxTokens ?? ""} placeholder="模型默认值" onChange={(event) => onChange({ ...model, maxTokens: event.target.value ? Number(event.target.value) : undefined })} className={inputCls} />
         </label>
       </div>
+      <p className="mt-2 text-xs text-fg-faint">留空时使用模型默认值；画面和文本用例可覆盖此配置，上下文窗口按输入文本估算检查预算。{protocol === "anthropic-messages" && "Anthropic Messages 协议要求填写输出上限，也可在用例中设置。"}</p>
       <div className="mt-3 text-xs text-fg-muted">输入类型</div>
       <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-fg">
         {(["text", "image"] as const).map((kind) => (

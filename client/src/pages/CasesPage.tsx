@@ -17,6 +17,7 @@ const EMPTY_VISUAL: TestCase = {
   kind: "visual",
   hidden: false,
   renderMode: "svg",
+  autoSplit: false,
   description: "",
   messages: [{ role: "user", content: "" }],
 };
@@ -131,11 +132,25 @@ export function CasesPage({ cases, onChanged, onRun }: Props) {
   async function save() {
     if (!editor) return;
     setError("");
+    if (editor.kind !== "context-speed") {
+      for (const value of [editor.contextWindow, editor.maxTokens]) {
+        if (value != null && (!Number.isSafeInteger(value) || value <= 0)) {
+          setError("Token 数量必须是正整数，或留空使用模型配置");
+          return;
+        }
+      }
+      if (editor.contextWindow != null && editor.maxTokens != null && editor.maxTokens >= editor.contextWindow) {
+        setError("输出 token 上限必须小于上下文窗口，以便保留输入空间");
+        return;
+      }
+    }
     try {
       const payload: TestCase = {
         ...editor,
         builtin: false,
         hidden: editor.hidden ? true : undefined,
+        contextWindow: editor.kind !== "context-speed" ? editor.contextWindow : undefined,
+        maxTokens: editor.kind !== "context-speed" ? editor.maxTokens : undefined,
         contextLengths:
           editor.kind === "context-speed"
             ? editor.contextLengths?.length
@@ -143,6 +158,7 @@ export function CasesPage({ cases, onChanged, onRun }: Props) {
               : [...DEFAULT_CONTEXT_LENGTHS]
             : undefined,
         renderMode: editor.kind === "visual" ? editor.renderMode ?? "svg" : undefined,
+        autoSplit: editor.kind === "visual" && editor.autoSplit ? true : undefined,
       };
       if (cases.some((item) => item.id === payload.id)) await api.updateCase(payload.id, payload);
       else await api.createCase(payload);
@@ -368,15 +384,15 @@ export function CasesPage({ cases, onChanged, onRun }: Props) {
                     {fmtContextLabel(len)}
                   </span>
                 ))}
-                <span className="ml-2 text-xs text-fg-faint">
-                  输出上限：{active.maxTokens ? `${active.maxTokens} tok` : "跟随模型配置"}
-                </span>
               </div>
             )}
 
             {(active.kind === "visual" || active.kind === "text") && (
               <div className="mt-4 text-xs text-fg-faint">
-                输出上限：{active.maxTokens ? `${active.maxTokens} tokens` : "跟随模型配置"}
+                上下文窗口：{active.contextWindow ? `${active.contextWindow} tokens` : "模型配置"}
+                <span className="mx-2">·</span>
+                输出上限：{active.maxTokens ? `${active.maxTokens} tokens` : "模型配置"}
+                {active.kind === "visual" && <span className="ml-2 text-accent-text">{active.autoSplit ? "规划执行 · 3 阶段" : "一次执行"}</span>}
               </div>
             )}
 
@@ -477,6 +493,37 @@ export function CasesPage({ cases, onChanged, onRun }: Props) {
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
+              {editor.kind !== "context-speed" && <>
+                <Field label="上下文窗口 token 数">
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={editor.contextWindow ?? ""}
+                    placeholder="模型配置"
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      setEditor({ ...editor, contextWindow: raw ? Number(raw) : undefined });
+                    }}
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="最大输出 token 数">
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={editor.maxTokens ?? ""}
+                    placeholder="模型配置"
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      setEditor({ ...editor, maxTokens: raw ? Number(raw) : undefined });
+                    }}
+                    className={inputCls}
+                  />
+                </Field>
+              </>}
+
               {editor.kind === "visual" ? (
                 <Field label="画面渲染方式">
                   <select
@@ -516,18 +563,6 @@ export function CasesPage({ cases, onChanged, onRun }: Props) {
                 </Field>
               ) : null}
 
-              <Field label="最大输出 Token（留空跟随模型配置）">
-                <input
-                  type="number"
-                  value={editor.maxTokens ?? ""}
-                  placeholder="跟随模型配置"
-                  onChange={(event) => {
-                    const raw = event.target.value.trim();
-                    setEditor({ ...editor, maxTokens: raw ? Number(raw) : undefined });
-                  }}
-                  className={inputCls}
-                />
-              </Field>
 
               <Field label="评测台显示">
                 <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs dark:border-white/[0.06] dark:bg-ink">
@@ -556,6 +591,32 @@ export function CasesPage({ cases, onChanged, onRun }: Props) {
                 </div>
               </Field>
             </div>
+
+            {editor.kind === "visual" && (
+              <fieldset className="my-3">
+                <legend className="mb-1.5 text-xs text-fg-muted">执行方式</legend>
+                <div className="flex flex-wrap gap-5 text-sm text-fg">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="case-execution-mode"
+                      checked={!editor.autoSplit}
+                      onChange={() => setEditor({ ...editor, autoSplit: undefined })}
+                    />
+                    一次执行
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="case-execution-mode"
+                      checked={!!editor.autoSplit}
+                      onChange={() => setEditor({ ...editor, autoSplit: true })}
+                    />
+                    规划执行
+                  </label>
+                </div>
+              </fieldset>
+            )}
 
             <Field label="简介">
               <input value={editor.description} onChange={(event) => setEditor({ ...editor, description: event.target.value })} placeholder="一句话说明这道题测什么" className={inputCls} />

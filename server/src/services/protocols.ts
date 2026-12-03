@@ -122,7 +122,10 @@ export function buildChatRequest(input: {
   const protocol = input.protocol;
   const url = protocolEndpoint(protocol, input.baseUrl, input.modelId);
   const headers = protocolHeaders(protocol, input.apiKey);
-  const maxTokens = input.maxTokens ?? 1024;
+  const maxTokens = input.maxTokens;
+  if (maxTokens != null && (!Number.isSafeInteger(maxTokens) || maxTokens <= 0)) {
+    throw new Error("输出 token 上限必须是正整数，或留空以跟随推理引擎");
+  }
   const attachments = input.attachments?.length ? input.attachments : undefined;
   const deepseek = isDeepSeekBase(input.baseUrl);
 
@@ -144,7 +147,7 @@ export function buildChatRequest(input: {
       stream: input.stream,
     };
     if (typeof input.temperature === "number") body.temperature = input.temperature;
-    body.max_tokens = maxTokens;
+    if (maxTokens != null) body.max_tokens = maxTokens;
     if (input.includeUsage && input.stream) body.stream_options = { include_usage: true };
     if (input.reasoningOff) {
       if (deepseek) body.thinking = { type: "disabled" };
@@ -171,8 +174,8 @@ export function buildChatRequest(input: {
       model: input.modelId,
       input: items,
       stream: input.stream,
-      max_output_tokens: maxTokens,
     };
+    if (maxTokens != null) body.max_output_tokens = maxTokens;
     if (typeof input.temperature === "number") body.temperature = input.temperature;
     if (input.reasoningOff) {
       if (deepseek) body.reasoning = { effort: "none" };
@@ -183,6 +186,9 @@ export function buildChatRequest(input: {
   }
 
   if (protocol === "anthropic-messages") {
+    if (maxTokens == null) {
+      throw new Error("Anthropic Messages 协议要求显式指定 max_tokens，请在模型配置或用例中填写输出 token 上限");
+    }
     const { system, rest } = splitSystem(input.messages);
     const attachAt = attachments ? lastUserIndex(rest) : -1;
     const body: Record<string, unknown> = {
@@ -229,7 +235,7 @@ export function buildChatRequest(input: {
       return { role, parts };
     }),
     generationConfig: {
-      maxOutputTokens: maxTokens,
+      ...(maxTokens != null ? { maxOutputTokens: maxTokens } : {}),
       ...(typeof input.temperature === "number" ? { temperature: input.temperature } : {}),
       ...(!input.reasoningOff && input.reasoningEffort
         ? { thinkingConfig: { thinkingLevel: input.reasoningEffort } }

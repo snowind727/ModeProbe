@@ -34,7 +34,7 @@ function asModelBody(body: Partial<ModelConfig>, id: string, createdAt: string, 
     tags: Array.isArray(body.tags) ? body.tags.map(String).filter(Boolean) : [],
     defaultParams: {
       temperature: num(body.defaultParams?.temperature, 0.3),
-      maxTokens: num(body.defaultParams?.maxTokens, 1024),
+      maxTokens: optionalTokenLimit(body.defaultParams?.maxTokens),
       timeoutSec: num(body.defaultParams?.timeoutSec, 0),
     },
     createdAt,
@@ -73,14 +73,22 @@ function normalizeCatalog(value: DiscoveredModel[] | undefined): DiscoveredModel
     return [{
       id: item.id.trim(),
       name: String(item.name || item.id).trim(),
-      contextWindow: typeof item.contextWindow === "number" ? item.contextWindow : undefined,
-      maxTokens: typeof item.maxTokens === "number" ? item.maxTokens : undefined,
+      contextWindow: optionalTokenLimit(item.contextWindow),
+      maxTokens: optionalTokenLimit(item.maxTokens),
       input: input.length ? input : ["text"],
       reasoningEnabled: !!item.reasoningEnabled,
       reasoningEfforts: efforts,
       engine,
     }];
   });
+}
+
+function optionalTokenLimit(value: unknown): number | undefined {
+  if (value == null || value === "") return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    throw new HttpError(400, "上下文窗口和输出 token 上限必须是正整数，或留空以跟随推理引擎");
+  }
+  return value;
 }
 
 function num(value: unknown, fallback: number): number {

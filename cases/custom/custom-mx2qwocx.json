@@ -1,0 +1,12 @@
+{
+  "id": "custom-mx2qwocx",
+  "title": "2000字玄幻小说开头",
+  "kind": "text",
+  "description": "",
+  "messages": [
+    {
+      "role": "user",
+      "content": "写一个2000字左右的玄幻小说的开头。"
+    }
+  ]
+}

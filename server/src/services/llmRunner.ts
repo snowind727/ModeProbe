@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import type { ApiProtocol, DiscoveredModel, ModelConfig, RunAttachment, SpeedMetrics, TestCase } from "../../../shared/types";
 import { startProcessMemorySampler, type ProcessMemorySample } from "./processMemory";
 import { buildChatRequest, protocolPingRequest, readProtocolEvent } from "./protocols";
+import { resolveOutputBudget } from "./tokenBudget";
 
 export interface ChatRunOutput {
   thinkingText: string;
@@ -18,6 +19,7 @@ export interface RunChatOptions {
   messages: TestCase["messages"];
   attachments?: RunAttachment[];
   temperature?: number;
+  contextWindow?: number;
   maxTokens?: number;
   timeoutSec?: number;
   reasoningEffort?: string;
@@ -599,6 +601,11 @@ export async function runChat(opts: RunChatOptions): Promise<ChatRunOutput> {
   const signal = buildSignal(opts.signal, timeoutSec);
   const protocol = opts.model.protocol ?? "openai-completions";
   const estimatedPromptTokens = opts.messages.reduce((sum, msg) => sum + estimateTokens(msg.content), 0);
+  const maxTokens = resolveOutputBudget({
+    contextWindow: opts.contextWindow,
+    maxTokens: opts.maxTokens,
+    estimatedPromptTokens,
+  });
   const request = buildChatRequest({
     protocol,
     baseUrl: opts.model.baseUrl,
@@ -607,7 +614,7 @@ export async function runChat(opts: RunChatOptions): Promise<ChatRunOutput> {
     messages: opts.messages,
     attachments: opts.attachments,
     temperature: opts.temperature,
-    maxTokens: opts.maxTokens,
+    maxTokens,
     stream: true,
     includeUsage: protocol === "openai-completions",
     reasoningEffort: opts.reasoningEffort,
@@ -676,7 +683,7 @@ export async function runChat(opts: RunChatOptions): Promise<ChatRunOutput> {
         messages: opts.messages,
         attachments: opts.attachments,
         temperature: opts.temperature,
-        maxTokens: opts.maxTokens,
+        maxTokens,
         stream: true,
         includeUsage: false,
         reasoningEffort: opts.reasoningEffort,
@@ -769,14 +776,9 @@ export function presentModel(model: ListedModel): DiscoveredModel | null {
   if (!model.id || model.is_helper) return null;
   const folder = modelFolderPrefix(model.source_path) ?? modelFolderPrefix(model.model_path);
   const efforts = (model.reasoning_efforts ?? []).filter((item) => typeof item === "string" && item.length > 0);
-  const contextWindow = typeof (model as { max_model_len?: unknown }).max_model_len === "number"
-    ? (model as { max_model_len: number }).max_model_len
-    : undefined;
   return {
     id: model.id,
     name: folder ? `${folder}/${model.id}` : model.id,
-    contextWindow: contextWindow ?? 262144,
-    maxTokens: 32768,
     input: ["text"],
     reasoningEnabled: efforts.length > 0,
     reasoningEfforts: efforts.map((level) => ({ level, apiValue: level })),

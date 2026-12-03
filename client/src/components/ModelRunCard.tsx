@@ -1,6 +1,6 @@
 import type { CaseModelRunResult, InferenceEngine, VisualRenderMode } from "@shared/types";
-import { Brain, Check, ChevronDown, Code2, Copy, Eye, Maximize2, MessageSquareText, Play, RotateCcw, Square, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Brain, Check, ChevronDown, Code2, Copy, Eye, Maximize2, MessageSquareText, Play, RotateCcw, Square, X } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { extractVisualCode, fmtMs } from "../lib/format";
@@ -43,6 +43,7 @@ export function ModelRunCard({
   onStop,
   runDisabled,
 }: Props) {
+  const [selectedStageIndex, setSelectedStageIndex] = useState<number | null>(null);
   const [viewMode, setViewMode] = useState<"preview" | "source">("preview");
   const [thinkOpen, setThinkOpen] = useState(true);
   const [expanded, setExpanded] = useState(false);
@@ -56,10 +57,22 @@ export function ModelRunCard({
   const metrics = cell.metrics;
   const live = cell.status === "running" || cell.status === "warming_up";
 
-  const visualCode = useMemo(
-    () => (renderMode ? extractVisualCode(cell.answerText, renderMode) : null),
-    [cell.answerText, renderMode],
-  );
+  const selectedStage = cell.stages?.[selectedStageIndex ?? cell.activeStage ?? -1];
+  const shownThinking = selectedStage?.thinkingText ?? cell.thinkingText;
+  const shownAnswer = selectedStage?.answerText ?? cell.answerText;
+  const thinkingMetrics = cell.stages?.length ? selectedStage?.metrics : metrics;
+  const visualCode = useMemo(() => {
+    if (!renderMode) return null;
+    if (cell.stages?.length) {
+      if (selectedStageIndex != null) return selectedStage?.code ?? null;
+      return [...cell.stages].reverse().find((stage) => stage.code)?.code ?? null;
+    }
+    return extractVisualCode(shownAnswer, renderMode);
+  }, [cell.stages, selectedStageIndex, selectedStage, shownAnswer, renderMode]);
+
+  useEffect(() => {
+    if (!cell.stages?.length) setSelectedStageIndex(null);
+  }, [cell.stages?.length]);
 
   useEffect(() => {
     if (cell.status === "completed" && renderMode && visualCode) {
@@ -73,28 +86,28 @@ export function ModelRunCard({
     if (!el || !live || !stickBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
     thinkLastTopRef.current = el.scrollTop;
-  }, [cell.thinkingText, live]);
+  }, [shownThinking, live]);
 
   useEffect(() => {
-    if (!cell.thinkingText) {
+    if (!shownThinking) {
       stickBottomRef.current = true;
       thinkLastTopRef.current = 0;
     }
-  }, [cell.thinkingText]);
+  }, [shownThinking]);
 
   useEffect(() => {
     const el = answerRef.current;
     if (!el || !live || !answerStickRef.current) return;
     el.scrollTop = el.scrollHeight;
     answerLastTopRef.current = el.scrollTop;
-  }, [cell.answerText, live]);
+  }, [shownAnswer, live]);
 
   useEffect(() => {
-    if (!cell.answerText) {
+    if (!shownAnswer) {
       answerStickRef.current = true;
       answerLastTopRef.current = 0;
     }
-  }, [cell.answerText]);
+  }, [shownAnswer]);
 
   useEffect(() => {
     if (live) setThinkOpen(true);
@@ -110,7 +123,7 @@ export function ModelRunCard({
   }, [expanded]);
 
   async function copyAnswer() {
-    await navigator.clipboard.writeText(visualCode ?? cell.answerText);
+    await navigator.clipboard.writeText(visualCode ?? shownAnswer);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1200);
   }
@@ -201,7 +214,38 @@ export function ModelRunCard({
 
         {/* 思考过程与正文/画面输出：独立圆角容器，清晰区分 */}
         <div className="flex flex-1 flex-col gap-3 border-t border-line/80 p-3.5 dark:border-white/[0.06]">
-          {cell.thinkingText && (
+          {!!cell.stages?.length && (
+            <div className="rounded-xl border border-line bg-surface/50 p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
+                <span>规划执行 · {cell.stages.length > 1 ? "3 个生成阶段" : "正在规划"}</span>
+                <span>指标包含规划与各阶段请求</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {cell.stages.map((stage, index) => (
+                  <button
+                    key={index}
+                    type="button"
+                    disabled={stage.status === "pending"}
+                    onClick={() => setSelectedStageIndex(index === cell.activeStage ? null : index)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors disabled:opacity-40 ${
+                      index === (selectedStageIndex ?? cell.activeStage)
+                        ? "border-accent bg-accent/10 text-accent-text"
+                        : "border-line text-fg-muted hover:text-fg-strong"
+                    }`}
+                  >
+                    <span>{index === 0 ? "规划" : `阶段 ${index}`} · {stage.title}</span>
+                    <span className="ml-2 text-fg-faint">
+                      {{ pending: "等待", running: "进行中", completed: "完成", error: "失败", aborted: "已停止" }[stage.status]}
+                      {stage.metrics ? ` · ${fmtMs(stage.metrics.totalMs)}` : ""}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              {selectedStage && <p className="mt-2 text-xs leading-5 text-fg-muted">{selectedStage.task}</p>}
+              {selectedStage?.errorMessage && <p className="mt-1 text-xs text-rose-600 dark:text-rose-300">{selectedStage.errorMessage}</p>}
+            </div>
+          )}
+          {shownThinking && (
             <div className="overflow-hidden rounded-xl border border-line/80 border-l-2 border-l-amber-400/75 bg-surface/60 dark:border-white/[0.08] dark:border-l-amber-400/60 dark:bg-black/25">
               <button
                 type="button"
@@ -212,9 +256,9 @@ export function ModelRunCard({
                   <Brain size={13} className="text-amber-500 dark:text-amber-300" />
                   <span>思考过程</span>
                   <span className="font-mono text-[11px] font-normal tabular-nums text-fg-faint">
-                    {metrics?.thinkingMs != null ? fmtMs(metrics.thinkingMs) : ""}
-                    {metrics?.thinkingTokens
-                      ? `${metrics?.thinkingMs != null ? " · " : ""}${metrics.tokenCountSource === "estimated" ? "~" : ""}${metrics.thinkingTokens} tok`
+                    {thinkingMetrics?.thinkingMs != null ? fmtMs(thinkingMetrics.thinkingMs) : ""}
+                    {thinkingMetrics?.thinkingTokens
+                      ? `${thinkingMetrics?.thinkingMs != null ? " · " : ""}${thinkingMetrics.tokenCountSource === "estimated" ? "~" : ""}${thinkingMetrics.thinkingTokens} tok`
                       : ""}
                   </span>
                 </span>
@@ -235,7 +279,7 @@ export function ModelRunCard({
                   }}
                   className="max-h-44 overflow-auto whitespace-pre-wrap px-3.5 py-3 font-mono text-xs leading-6 text-fg-muted"
                 >
-                  {cell.thinkingText}
+                  {shownThinking}
                 </pre>
               )}
             </div>
@@ -248,7 +292,7 @@ export function ModelRunCard({
                 <span>{renderMode === "svg" ? "SVG 画布" : renderMode === "3d" ? "3D 交互预览" : renderMode === "html" ? "HTML 实时预览" : "正文输出"}</span>
               </span>
               <div className="flex items-center gap-1" data-export-ignore="true">
-                {((renderMode && visualCode) || (!renderMode && cell.answerText)) && (
+                {((renderMode && visualCode) || (!renderMode && shownAnswer)) && (
                   <button
                     type="button"
                     onClick={() => setExpanded(true)}
@@ -270,7 +314,7 @@ export function ModelRunCard({
                 <button
                   type="button"
                   onClick={copyAnswer}
-                  disabled={!cell.answerText}
+                  disabled={!shownAnswer && !visualCode}
                   className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-fg-muted transition-colors hover:bg-surface hover:text-fg-strong disabled:opacity-30 dark:hover:bg-white/[0.06]"
                 >
                   {copied ? <Check size={11} className="text-emerald-600 dark:text-emerald-400" /> : <Copy size={11} />}
@@ -282,9 +326,9 @@ export function ModelRunCard({
             <div className="min-h-40 flex-1 p-3.5">
               {viewMode === "source" ? (
                 <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-all rounded-xl border border-line bg-surface/60 p-3 font-mono text-xs leading-6 text-fg dark:bg-ink/70">
-                  {cell.answerText || (live ? "…" : "")}
+                  {shownAnswer || visualCode || (live ? "…" : "")}
                 </pre>
-              ) : renderMode && !live && visualCode ? (
+              ) : renderMode && visualCode && (!live || !!cell.stages?.length) ? (
                 <VisualStage mode={renderMode} code={visualCode} />
               ) : (
                 <div
@@ -301,14 +345,14 @@ export function ModelRunCard({
                   }}
                   className="md-body max-h-80 overflow-auto pr-1 text-fg-strong"
                 >
-                  {cell.answerText ? (
+                  {shownAnswer ? (
                     renderMode && live ? (
                       <pre className="whitespace-pre-wrap break-all rounded-xl border border-line bg-surface/50 p-3 font-mono text-xs leading-5 text-fg-muted dark:bg-ink/60">
-                        {cell.answerText}
+                        {shownAnswer}
                       </pre>
                     ) : (
                       <div className="mp-reading-column">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{cell.answerText}</ReactMarkdown>
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{shownAnswer}</ReactMarkdown>
                       </div>
                     )
                   ) : (
@@ -321,7 +365,7 @@ export function ModelRunCard({
         </div>
       </article>
 
-      {expanded && ((renderMode && visualCode) || (!renderMode && cell.answerText)) && (
+      {expanded && ((renderMode && visualCode) || (!renderMode && shownAnswer)) && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm dark:bg-black/75"
           onClick={() => setExpanded(false)}
@@ -363,7 +407,7 @@ export function ModelRunCard({
               </div>
             ) : (
               <div className="md-body min-h-0 flex-1 overflow-auto px-6 py-5 text-fg-strong">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{cell.answerText}</ReactMarkdown>
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{shownAnswer}</ReactMarkdown>
               </div>
             )}
           </div>
@@ -373,7 +417,65 @@ export function ModelRunCard({
   );
 }
 
+// 沙盒 iframe（不开启 allow-same-origin）在 opaque origin 下访问 Storage / cookie / history 会抛 SecurityError。
+// 注入轻量内存垫片与运行时异常上报，既保持沙盒隔离，也能在模型代码报错时直观展示原因。
+function buildSandboxShim(channelId: string): string {
+  const id = JSON.stringify(channelId);
+  return `<script>(function(){var cid=${id};function rep(msg){try{if(msg&&window.parent)window.parent.postMessage({type:"mp-preview-error",id:cid,message:String(msg).slice(0,400)},"*");}catch(_){}}window.addEventListener("error",function(e){if(e&&e.target&&e.target!==window&&e.target.tagName==="SCRIPT"){rep("脚本加载失败: "+(e.target.src||"unknown"));return;}if(e&&e.message){rep(e.message+(e.lineno?" (L"+e.lineno+")":""));}},true);window.addEventListener("unhandledrejection",function(e){var r=e&&e.reason;rep(r&&r.message?r.message:String(r||"Unhandled Promise Rejection"));});function s(){var m=Object.create(null);return{get length(){return Object.keys(m).length},key:function(i){var k=Object.keys(m);return i>=0&&i<k.length?k[i]:null},getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(m,k)?m[k]:null},setItem:function(k,v){m[String(k)]=String(v)},removeItem:function(k){delete m[String(k)]},clear:function(){m=Object.create(null)}};}["localStorage","sessionStorage"].forEach(function(n){try{var x=window[n];x.setItem("__mp","1");x.removeItem("__mp");}catch(_){try{Object.defineProperty(window,n,{value:s(),configurable:true});}catch(_){}}});try{void document.cookie;}catch(_){var ck="";try{Object.defineProperty(document,"cookie",{get:function(){return ck},set:function(v){ck=String(v)},configurable:true});}catch(_){}};["pushState","replaceState"].forEach(function(fn){try{var o=history[fn];if(typeof o==="function"){history[fn]=function(){try{return o.apply(this,arguments);}catch(_){}};}}catch(_){}});})();</script>`;
+}
+
+// 弹窗内的页面脚本可能在布局完成前测得 0×0；加载后等两帧，再让 Canvas / WebGL 按实际尺寸重绘。
+const PREVIEW_LAYOUT_SHIM = `<script>addEventListener("load",function(){requestAnimationFrame(function(){requestAnimationFrame(function(){dispatchEvent(new Event("resize"));});});},{once:true});</script>`;
+
+function injectSandboxShim(html: string, channelId: string): string {
+  const shim = buildSandboxShim(channelId) + PREVIEW_LAYOUT_SHIM;
+  const scriptIdx = html.search(/<script\b/i);
+  const headMatch = /<head\b[^>]*>/i.exec(html);
+  if (headMatch && (scriptIdx === -1 || headMatch.index < scriptIdx)) {
+    const at = headMatch.index + headMatch[0].length;
+    return `${html.slice(0, at)}${shim}${html.slice(at)}`;
+  }
+  const htmlMatch = /<html\b[^>]*>/i.exec(html);
+  if (htmlMatch && (scriptIdx === -1 || htmlMatch.index < scriptIdx)) {
+    const at = htmlMatch.index + htmlMatch[0].length;
+    return `${html.slice(0, at)}${shim}${html.slice(at)}`;
+  }
+  const doctypeMatch = /<!doctype\b[^>]*>/i.exec(html);
+  if (doctypeMatch) {
+    const at = doctypeMatch.index + doctypeMatch[0].length;
+    return `${html.slice(0, at)}${shim}${html.slice(at)}`;
+  }
+  return `${shim}${html}`;
+}
+
 function VisualStage({ mode, code, fullHeight }: { mode: VisualRenderMode; code: string; fullHeight?: boolean }) {
+  const channelId = useId();
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [dismissed, setDismissed] = useState(false);
+
+  const srcDoc = useMemo(
+    () => (mode === "svg" ? "" : injectSandboxShim(code, channelId)),
+    [mode, code, channelId],
+  );
+
+  useEffect(() => {
+    setErrors([]);
+    setDismissed(false);
+  }, [code, mode]);
+
+  useEffect(() => {
+    if (mode === "svg") return;
+    function onMessage(event: MessageEvent) {
+      if (event.source !== iframeRef.current?.contentWindow) return;
+      const data = event.data as { type?: string; id?: string; message?: string } | null;
+      if (!data || data.type !== "mp-preview-error" || data.id !== channelId || !data.message) return;
+      setErrors((prev) => (prev.includes(data.message!) || prev.length >= 5 ? prev : [...prev, data.message!]));
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [mode, channelId]);
+
   if (mode === "svg") {
     const svgDoc = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#fff;overflow:hidden}svg{max-width:100%;max-height:100%;width:100%;height:100%;display:block}</style></head><body>${code}</body></html>`;
     return (
@@ -388,11 +490,39 @@ function VisualStage({ mode, code, fullHeight }: { mode: VisualRenderMode; code:
     );
   }
   return (
-    <iframe
-      title={mode === "3d" ? "3D 交互预览" : "HTML 实时预览"}
-      sandbox="allow-scripts allow-forms allow-modals"
-      srcDoc={code}
-      className={`w-full rounded-xl border border-line ${mode === "3d" ? "bg-[#0b0f17]" : "bg-white"} ${fullHeight ? "h-full" : "h-[460px]"}`}
-    />
+    <div className={`relative w-full ${fullHeight ? "h-full" : "h-[460px]"}`}>
+      <iframe
+        ref={iframeRef}
+        title={mode === "3d" ? "3D 交互预览" : "HTML 实时预览"}
+        sandbox="allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads"
+        allow="fullscreen; autoplay"
+        srcDoc={srcDoc}
+        className={`h-full w-full rounded-xl border border-line ${mode === "3d" ? "bg-[#0b0f17]" : "bg-white"}`}
+      />
+      {errors.length > 0 && !dismissed && (
+        <div
+          title={errors.join("\n")}
+          className="absolute inset-x-3 bottom-3 flex items-center gap-2 rounded-lg border border-rose-300/90 bg-rose-50/95 px-3 py-1.5 text-xs text-rose-700 shadow-sm backdrop-blur-md dark:border-rose-400/30 dark:bg-rose-950/90 dark:text-rose-200"
+        >
+          <AlertTriangle size={13} className="shrink-0 text-rose-500 dark:text-rose-400" />
+          <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+            页面运行报错：{errors[0]}
+          </span>
+          {errors.length > 1 && (
+            <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.5 font-mono text-[10px]">
+              +{errors.length - 1}
+            </span>
+          )}
+          <button
+            type="button"
+            aria-label="关闭报错提示"
+            onClick={() => setDismissed(true)}
+            className="shrink-0 rounded p-0.5 text-rose-500 transition-colors hover:bg-rose-500/15 dark:text-rose-300"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

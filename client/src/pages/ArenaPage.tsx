@@ -1,13 +1,11 @@
 import { CASE_KIND_LABELS, CONTEXT_TIERS, DEFAULT_CONTEXT_LENGTH } from "@shared/constants";
 import type {
   CaseKind,
-  CaseModelRunResult,
   DiscoveredModel,
   InferenceEngine,
   ModelConfigView,
   RunAttachment,
   RunRecord,
-  RunStreamEvent,
   RunTarget,
   TestCase,
   VisualRenderMode,
@@ -19,8 +17,9 @@ import { ContextSpeedBoard } from "../components/ContextSpeedBoard";
 import { EngineTag } from "../components/EngineTag";
 import { ModelRunCard } from "../components/ModelRunCard";
 import { cellKey } from "../lib/format";
+import { applyRunEvent as applyEvent, type RunCellView } from "@shared/runEvents";
 
-export type CellView = CaseModelRunResult & { attempt?: number; repeatCount?: number; liveTtftMs?: number | null };
+export type CellView = RunCellView;
 
 interface Slot {
   uid: string;
@@ -41,6 +40,48 @@ function effortLabel(effort: string): string {
   if (!effort) return "默认";
   if (effort === "off") return "关闭思考";
   return effort;
+}
+
+interface CaseToneStyle {
+  label: string;
+  tag: string;
+  selected: string;
+}
+
+function caseToneStyle(item: TestCase): CaseToneStyle {
+  if (item.kind === "context-speed") {
+    return {
+      label: "测速",
+      tag: "bg-sky-500/[0.11] text-sky-700 dark:bg-cyan-400/15 dark:text-cyan-300",
+      selected: "border-sky-500/50 bg-sky-500/[0.09] font-medium text-sky-700 dark:border-cyan-400/50 dark:bg-cyan-400/[0.12] dark:text-cyan-50",
+    };
+  }
+  if (item.kind === "visual") {
+    if (item.renderMode === "html") {
+      return {
+        label: "HTML",
+        tag: "bg-amber-500/[0.13] text-amber-700 dark:bg-amber-400/15 dark:text-amber-300",
+        selected: "border-amber-500/50 bg-amber-500/10 font-medium text-amber-700 dark:border-amber-400/45 dark:bg-amber-400/[0.12] dark:text-amber-50",
+      };
+    }
+    if (item.renderMode === "3d") {
+      return {
+        label: "3D",
+        tag: "bg-rose-500/10 text-rose-700 dark:bg-rose-400/15 dark:text-rose-300",
+        selected: "border-rose-500/45 bg-rose-500/[0.08] font-medium text-rose-700 dark:border-rose-400/45 dark:bg-rose-400/[0.13] dark:text-rose-50",
+      };
+    }
+    return {
+      label: item.renderMode?.toUpperCase() || "画面",
+      tag: "bg-violet-500/[0.11] text-violet-700 dark:bg-violet-400/[0.16] dark:text-violet-300",
+      selected: "border-violet-500/50 bg-violet-500/[0.09] font-medium text-violet-700 dark:border-violet-400/50 dark:bg-violet-400/[0.14] dark:text-violet-50",
+    };
+  }
+  return {
+    label: "文本",
+    tag: "bg-emerald-500/[0.12] text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300",
+    selected: "border-emerald-500/50 bg-emerald-500/[0.09] font-medium text-emerald-700 dark:border-emerald-400/45 dark:bg-emerald-400/[0.12] dark:text-emerald-50",
+  };
 }
 
 function inferMimeType(file: File): string {
@@ -109,55 +150,6 @@ function blankCell(caseId: string, model: { id: string; name: string }, contextL
   };
 }
 
-function matchesCell(cell: CellView, caseId: string, modelId: string, contextLength?: number): boolean {
-  return cell.caseId === caseId && cell.modelId === modelId && cell.contextLength === contextLength;
-}
-
-function applyEvent(prev: CellView[], event: RunStreamEvent): CellView[] {
-  if (event.type === "status") {
-    return prev.map((cell) =>
-      matchesCell(cell, event.caseId, event.modelId, event.contextLength)
-        ? {
-            ...cell,
-            status: event.status,
-            errorMessage: event.errorMessage,
-            attempt: event.attempt,
-            repeatCount: event.repeatCount,
-            modelName: event.modelName || cell.modelName,
-          }
-        : cell,
-    );
-  }
-  if (event.type === "clear") {
-    return prev.map((cell) =>
-      matchesCell(cell, event.caseId, event.modelId, event.contextLength)
-        ? { ...cell, thinkingText: "", answerText: "", rawContent: "", liveTtftMs: null }
-        : cell,
-    );
-  }
-  if (event.type === "ttft") {
-    return prev.map((cell) =>
-      matchesCell(cell, event.caseId, event.modelId, event.contextLength)
-        ? { ...cell, liveTtftMs: event.ttftMs }
-        : cell,
-    );
-  }
-  if (event.type === "delta") {
-    return prev.map((cell) => {
-      if (!matchesCell(cell, event.caseId, event.modelId, event.contextLength)) return cell;
-      if (event.channel === "thinking") return { ...cell, thinkingText: cell.thinkingText + event.text };
-      return { ...cell, answerText: cell.answerText + event.text };
-    });
-  }
-  if (event.type === "result") {
-    return prev.map((cell) =>
-      matchesCell(cell, event.result.caseId, event.result.modelId, event.result.contextLength)
-        ? { ...cell, ...event.result }
-        : cell,
-    );
-  }
-  return prev;
-}
 
 export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed, onReplayConsumed, onOpenModels }: Props) {
   const [selectedCaseId, setSelectedCaseId] = useState<string>("");
@@ -643,6 +635,7 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
             {displayCases.map((item) => {
               const selected = item.id === selectedCaseId;
+              const tone = caseToneStyle(item);
               return (
                 <button
                   key={item.id}
@@ -650,13 +643,13 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
                   onClick={() => selectCase(item)}
                   className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm transition-colors ${
                     selected
-                      ? "border-accent/50 bg-accent/10 font-medium text-accent-text dark:text-cyan-50"
+                      ? tone.selected
                       : "border-line bg-surface/60 text-fg hover:border-fg-faint hover:text-fg-strong dark:border-white/[0.08] dark:bg-ink/70"
                   }`}
                 >
                   <span>{item.title}</span>
-                  <span className="rounded bg-panel/80 px-1.5 py-0.5 text-[10px] font-normal text-fg-muted dark:bg-white/[0.06]">
-                    {item.kind === "context-speed" ? "测速" : item.kind === "visual" ? item.renderMode?.toUpperCase() || "画面" : "文本"}
+                  <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${tone.tag}`}>
+                    {tone.label}
                   </span>
                 </button>
               );

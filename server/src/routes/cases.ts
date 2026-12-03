@@ -16,6 +16,14 @@ import {
 const KINDS = new Set<CaseKind>(["context-speed", "visual", "text"]);
 const RENDER_MODES = new Set<VisualRenderMode>(["svg", "html", "3d"]);
 
+function normalizeTokenLimit(value: unknown, label: string): number | undefined {
+  if (value == null || value === "") return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    throw new HttpError(400, `${label}必须是正整数，或留空使用模型配置`);
+  }
+  return value;
+}
+
 function normalizeContextLengths(value: unknown): number[] {
   if (!Array.isArray(value)) return [...DEFAULT_CONTEXT_LENGTHS];
   const list = [...new Set(
@@ -43,11 +51,6 @@ function normalizeCase(body: Partial<TestCase>, id: string): TestCase {
     return { role: message.role, content: String(message.content ?? "") };
   });
 
-  const maxTokens =
-    typeof body.maxTokens === "number" && Number.isFinite(body.maxTokens) && body.maxTokens >= 32
-      ? Math.round(body.maxTokens)
-      : undefined;
-
   if (kind === "context-speed") {
     return {
       id,
@@ -56,9 +59,14 @@ function normalizeCase(body: Partial<TestCase>, id: string): TestCase {
       hidden,
       description,
       contextLengths: normalizeContextLengths(body.contextLengths),
-      maxTokens,
       messages,
     };
+  }
+
+  const contextWindow = normalizeTokenLimit(body.contextWindow, "上下文窗口");
+  const maxTokens = normalizeTokenLimit(body.maxTokens, "输出 token 上限");
+  if (contextWindow != null && maxTokens != null && maxTokens >= contextWindow) {
+    throw new HttpError(400, "输出 token 上限必须小于上下文窗口，以便保留输入空间");
   }
 
   if (kind === "text") {
@@ -68,6 +76,7 @@ function normalizeCase(body: Partial<TestCase>, id: string): TestCase {
       kind,
       hidden,
       description,
+      contextWindow,
       maxTokens,
       messages,
     };
@@ -82,7 +91,9 @@ function normalizeCase(body: Partial<TestCase>, id: string): TestCase {
     kind,
     hidden,
     renderMode,
+    autoSplit: body.autoSplit === true ? true : undefined,
     description,
+    contextWindow,
     maxTokens,
     messages,
   };

@@ -1,4 +1,4 @@
-import type { SpeedMetrics, VisualRenderMode } from "@shared/types";
+import type { SpeedMetrics } from "@shared/types";
 
 export function cellKey(caseId: string, modelId: string, contextLength?: number): string {
   return contextLength != null ? `${caseId}@${contextLength}::${modelId}` : `${caseId}::${modelId}`;
@@ -57,32 +57,7 @@ export function fmtMemoryShort(mb?: number | null): string {
   return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${Math.round(mb)} MB`;
 }
 
-/**
- * 从模型回答中提取可直出渲染的 SVG 或单文件 HTML 代码。
- * 兼容带 ```svg / ```xml / ```html 代码围栏、未闭合围栏与直接输出标签等情况。
- */
-export function extractVisualCode(raw: string, mode: VisualRenderMode): string | null {
-  const text = raw.replace(/\r\n/g, "\n").trim();
-  if (!text) return null;
-
-  if (mode === "svg") {
-    const fenced = text.match(/```(?:svg|xml|html)?[^\n]*\n([\s\S]*?<svg[\s\S]*?<\/svg>[\s\S]*?)(?:\n?```|$)/i);
-    const candidate = fenced ? fenced[1] : text;
-    const svgMatch = candidate.match(/<svg\b[\s\S]*?<\/svg>/i);
-    return svgMatch ? svgMatch[0].trim() : null;
-  }
-
-  const fencedHtml = text.match(/```(?:html|htm)?[^\n]*\n([\s\S]*?)(?:\n?```|$)/i);
-  if (fencedHtml && /<(?:!doctype\s+html|html|body|div|style|script)\b/i.test(fencedHtml[1])) {
-    return fencedHtml[1].trim();
-  }
-  const docMatch = text.match(/(<!doctype\s+html[\s\S]*<\/html>|<html\b[\s\S]*<\/html>)/i);
-  if (docMatch) return docMatch[1].trim();
-  if (/<style\b[\s\S]*<\/style>/i.test(text) && /<(?:div|main|section|body)\b/i.test(text)) {
-    return text;
-  }
-  return null;
-}
+export { extractVisualCode } from "@shared/visualCode";
 
 export interface ReportRow {
   model: string;

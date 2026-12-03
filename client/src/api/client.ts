@@ -51,7 +51,7 @@ export const api = {
   updateCase: (id: string, body: TestCase) => request<TestCase>(apiUrl(`/api/cases/${id}`), { method: "PUT", body: JSON.stringify(body) }),
   reorderCases: (ids: string[]) => request<TestCase[]>(apiUrl("/api/cases/order"), { method: "PUT", body: JSON.stringify({ ids }) }),
   deleteCase: (id: string) => request<{ ok: boolean }>(apiUrl(`/api/cases/${id}`), { method: "DELETE" }),
-  runs: () => request<RunSummary[]>(apiUrl("/api/runs")),
+  runs: (signal?: AbortSignal) => request<RunSummary[]>(apiUrl("/api/runs"), { signal }),
   run: (id: string) => request<RunRecord>(apiUrl(`/api/runs/${id}`)),
   stopRunModel: (runId: string, modelId: string) =>
     request<{ ok: boolean }>(apiUrl(`/api/runs/${runId}/stop-model`), { method: "POST", body: JSON.stringify({ modelId }) }),

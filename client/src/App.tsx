@@ -2,21 +2,20 @@ import type { ModelConfigView, RunRecord, TestCase } from "@shared/types";
 import { Cpu, Gauge, History, Library, Moon, Sun } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api } from "./api/client";
-import { HistoryDrawer } from "./components/HistoryDrawer";
 import { OxpeckerLogo } from "./components/OxpeckerLogo";
 import { applyTheme, readStoredTheme, type Theme } from "./lib/theme";
 import { ArenaPage } from "./pages/ArenaPage";
 import { CasesPage } from "./pages/CasesPage";
 import { ModelsPage } from "./pages/ModelsPage";
+import { HistoryPage } from "./pages/HistoryPage";
 
-type Tab = "arena" | "cases" | "models";
+type Tab = "arena" | "cases" | "models" | "history";
 
 export function App() {
   const [tab, setTab] = useState<Tab>("arena");
   const [theme, setTheme] = useState<Theme>(() => readStoredTheme());
   const [models, setModels] = useState<ModelConfigView[]>([]);
   const [cases, setCases] = useState<TestCase[]>([]);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [focusCaseId, setFocusCaseId] = useState<string | null>(null);
   const [replay, setReplay] = useState<RunRecord | null>(null);
   const [error, setError] = useState("");
@@ -64,18 +63,18 @@ export function App() {
 
           <nav
             aria-label="主导航"
-            className="order-3 col-span-2 inline-flex min-w-0 max-w-full items-center gap-1 overflow-x-auto justify-self-center rounded-full border border-line/80 bg-surface/85 p-1 shadow-[0_2px_10px_rgba(15,23,42,0.05)] backdrop-blur-md lg:order-none lg:col-span-1 dark:border-white/[0.08] dark:bg-panel/90 dark:shadow-[0_4px_18px_rgba(0,0,0,0.35)]"
+            className="order-3 col-span-2 inline-flex min-w-0 max-w-full items-center gap-1 overflow-x-auto justify-self-center rounded-full border border-slate-200/90 bg-slate-200/45 p-1.5 shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)] backdrop-blur-md lg:order-none lg:col-span-1 dark:border-white/[0.1] dark:bg-panel/90 dark:shadow-[0_4px_18px_rgba(0,0,0,0.35)]"
           >
-            <NavPill active={tab === "arena" && !historyOpen} icon={<Gauge size={14} />} onClick={() => { setHistoryOpen(false); setTab("arena"); }}>
+            <NavPill active={tab === "arena"} icon={<Gauge size={16} />} onClick={() => setTab("arena")}>
               评测台
             </NavPill>
-            <NavPill active={tab === "cases" && !historyOpen} icon={<Library size={14} />} onClick={() => { setHistoryOpen(false); setTab("cases"); }}>
+            <NavPill active={tab === "cases"} icon={<Library size={16} />} onClick={() => setTab("cases")}>
               用例库
             </NavPill>
-            <NavPill active={tab === "models" && !historyOpen} icon={<Cpu size={14} />} onClick={() => { setHistoryOpen(false); setTab("models"); }}>
+            <NavPill active={tab === "models"} icon={<Cpu size={16} />} onClick={() => setTab("models")}>
               模型配置
             </NavPill>
-            <NavPill active={historyOpen} icon={<History size={14} />} onClick={() => setHistoryOpen(true)}>
+            <NavPill active={tab === "history"} icon={<History size={16} />} onClick={() => setTab("history")}>
               历史记录
             </NavPill>
           </nav>
@@ -122,18 +121,14 @@ export function App() {
           />
         )}
         {tab === "models" && <ModelsPage models={models} onChanged={reload} />}
+        {tab === "history" && (
+          <HistoryPage onReplay={async (id) => {
+            const run = await api.run(id);
+            setReplay(run);
+            setTab("arena");
+          }} />
+        )}
       </main>
-
-      <HistoryDrawer
-        open={historyOpen}
-        onClose={() => setHistoryOpen(false)}
-        onReplay={async (id) => {
-          const run = await api.run(id);
-          setReplay(run);
-          setHistoryOpen(false);
-          setTab("arena");
-        }}
-      />
     </div>
   );
 }
@@ -143,13 +138,13 @@ function NavPill({ active, icon, onClick, children }: { active: boolean; icon: R
     <button
       type="button"
       onClick={onClick}
-      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] transition-all ${
+      className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-[18px] py-2 text-sm transition-all ${
         active
-          ? "bg-panel font-medium text-fg-strong shadow-[0_1px_4px_rgba(15,23,42,0.08)] dark:bg-white/[0.12] dark:text-white dark:shadow-none"
-          : "text-fg-muted hover:text-fg-strong"
+          ? "bg-panel font-semibold text-fg-strong shadow-[0_2px_8px_rgba(15,23,42,0.09),0_0_0_1px_rgba(15,23,42,0.05)] dark:bg-white/[0.14] dark:text-white dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_2px_8px_rgba(0,0,0,0.3)]"
+          : "font-medium text-fg-muted hover:text-fg-strong"
       }`}
     >
-      <span className={active ? "text-accent" : "text-fg-faint"}>{icon}</span>
+      <span className={active ? "text-accent" : "text-fg-muted"}>{icon}</span>
       <span>{children}</span>
     </button>
   );

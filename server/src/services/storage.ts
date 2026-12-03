@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { summarizeRun } from "./runSummary";
 import type {
   ModelConfig,
   ModelConfigView,
@@ -269,19 +270,6 @@ export async function deleteCustomCase(id: string): Promise<void> {
   await fs.unlink(file);
 }
 
-function summarize(run: RunRecord): RunSummary {
-  return {
-    id: run.id,
-    createdAt: run.createdAt,
-    status: run.status,
-    executionMode: run.request.executionMode,
-    warmup: run.request.warmup,
-    repeatCount: run.request.repeatCount,
-    caseTitles: run.cases.map((item) => item.title),
-    modelNames: run.models.map((item) => item.name),
-  };
-}
-
 export async function saveRun(run: RunRecord): Promise<void> {
   await ensureDataDirs();
   assertSafeId(run.id);
@@ -296,19 +284,16 @@ export async function listRuns(): Promise<RunSummary[]> {
   } catch {
     return [];
   }
-  const runs: RunRecord[] = [];
+  const runs: RunSummary[] = [];
   for (const name of names.filter((n) => n.endsWith(".json"))) {
     try {
       const raw = await fs.readFile(path.join(RUNS_DIR, name), "utf8");
-      runs.push(JSON.parse(raw) as RunRecord);
+      runs.push(summarizeRun(JSON.parse(raw) as RunRecord));
     } catch {
       /* 忽略损坏快照 */
     }
   }
-  return runs
-    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
-    .slice(0, 50)
-    .map(summarize);
+  return runs.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
 }
 
 export async function getRun(id: string): Promise<RunRecord | null> {

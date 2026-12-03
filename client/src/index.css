@@ -89,12 +89,12 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Match the reference's 82% desktop content width; smoothly reduce gutters to
-   16px in narrow windows. Keep the same edges for navigation and the workspace. */
+/* Keep workspace centered and focused with balanced gutters on wide displays;
+   smoothly reduce gutters to 16px in narrow windows. Keep the same edges for navigation and the workspace. */
 .mp-workspace {
-  --mp-workspace-gutter: clamp(1rem, calc(25vw - 11rem), 9vw);
+  --mp-workspace-gutter: clamp(1rem, calc(25vw - 11rem), 12vw);
   width: calc(100% - var(--mp-workspace-gutter) - var(--mp-workspace-gutter));
-  max-width: 104rem;
+  max-width: 82rem;
   margin-inline: auto;
 }
 

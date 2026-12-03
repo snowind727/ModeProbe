@@ -3,8 +3,10 @@ import { Router } from "express";
 import { DEFAULT_CONTEXT_LENGTHS } from "../../../shared/constants";
 import type { CaseModelRunResult, InferenceEngine, ModelConfig, RunAttachment, RunRecord, RunStreamEvent, StartRunRequest, TestCase } from "../../../shared/types";
 import { buildContextMessages } from "../services/contextPrompt";
-import { averageMetrics, isAbortError, runChat, warmupModel } from "../services/llmRunner";
+import { averageMetrics, isAbortError, runChat, warmupModel, type RunChatOptions } from "../services/llmRunner";
+import { runVisualGeneration } from "../services/visualGeneration";
 import { executePlan } from "../services/scheduler";
+import { resolveCaseTokenLimits } from "../services/tokenBudget";
 import {
   HttpError,
   clearRuns,
@@ -117,6 +119,7 @@ async function handleStream(req: Request, res: Response) {
   const efforts = new Map<string, string>();
   const reasoningOff = new Map<string, boolean>();
   const engines = new Map<string, InferenceEngine | undefined>();
+  const contextWindows = new Map<string, number>();
   let models: ModelConfig[];
   if (targets.length) {
     if (targets.length > 4) throw new HttpError(400, "同屏最多对比 4 个模型");
@@ -131,6 +134,7 @@ async function handleStream(req: Request, res: Response) {
       if (off) reasoningOff.set(key, true);
       else if (level?.apiValue || target.reasoningEffort) efforts.set(key, level?.apiValue || target.reasoningEffort || "");
       if (catalog?.engine) engines.set(key, catalog.engine);
+      if (catalog?.contextWindow != null) contextWindows.set(key, catalog.contextWindow);
       return {
         ...provider,
         id: key,
@@ -301,11 +305,10 @@ async function handleStream(req: Request, res: Response) {
           body.overrideParams?.temperature,
           model.defaultParams?.temperature,
         ]);
-        const maxTokens = pickNumber([
-          body.overrideParams?.maxTokens,
-          testCase.maxTokens,
-          model.defaultParams?.maxTokens,
-        ]);
+        const { contextWindow, maxTokens } = resolveCaseTokenLimits(testCase, {
+          contextWindow: contextWindows.get(modelId),
+          maxTokens: model.defaultParams?.maxTokens,
+        });
         const repeats = [];
         let last: Awaited<ReturnType<typeof runChat>> | null = null;
         const modelSignal = signalForModel(modelId);
@@ -320,6 +323,8 @@ async function handleStream(req: Request, res: Response) {
             cell.thinkingText = "";
             cell.answerText = "";
             cell.rawContent = "";
+            cell.stages = undefined;
+            cell.activeStage = undefined;
             cell.errorMessage = undefined;
             send(res, { type: "clear", caseId: testCase.id, contextLength, modelId });
             send(res, {
@@ -340,11 +345,12 @@ async function handleStream(req: Request, res: Response) {
                     ? buildContextMessages(testCase.messages, contextLength)
                     : testCase.messages
                 : testCase.messages;
-            last = await runChat({
+            const chatOptions: RunChatOptions = {
               model,
               messages,
               attachments: hasAttachments ? attachments : undefined,
               temperature,
+              contextWindow,
               maxTokens,
               reasoningEffort: efforts.get(model.id),
               reasoningOff: reasoningOff.get(model.id),
@@ -364,7 +370,21 @@ async function handleStream(req: Request, res: Response) {
                   send(res, { type: "delta", caseId: testCase.id, contextLength, modelId, channel: "answer", text: delta.answer });
                 }
               },
-            });
+            };
+            last = testCase.kind === "visual" && testCase.autoSplit
+              ? await runVisualGeneration({
+                  ...chatOptions,
+                  mode: testCase.renderMode ?? "svg",
+                  onStages: (stages, activeStage, metrics) => {
+                    cell.stages = stages;
+                    cell.activeStage = activeStage;
+                    cell.thinkingText = stages[activeStage].thinkingText;
+                    cell.answerText = stages[activeStage].answerText;
+                    cell.metrics = metrics;
+                    send(res, { type: "stages", caseId: testCase.id, modelId, stages, activeStage, metrics });
+                  },
+                })
+              : await runChat(chatOptions);
             repeats.push(last.metrics);
             if (last.aborted) {
               stoppedModels.add(modelId);
@@ -449,7 +469,10 @@ async function handleStream(req: Request, res: Response) {
       title: testCase.title,
       kind: testCase.kind,
       renderMode: testCase.renderMode,
+      autoSplit: testCase.kind === "visual" && testCase.autoSplit ? true : undefined,
       contextLengths: resolvedCaseLengths.get(testCase.id),
+      contextWindow: testCase.kind !== "context-speed" ? testCase.contextWindow : undefined,
+      maxTokens: testCase.kind !== "context-speed" ? testCase.maxTokens : undefined,
       attachmentNames: hasAttachments ? attachments!.map((item) => item.name) : undefined,
     })),
     models: models.map((model) => ({ id: model.id, name: model.name, isLocal: model.isLocal, engine: engines.get(model.id) })),

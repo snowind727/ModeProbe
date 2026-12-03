@@ -60,9 +60,13 @@ export interface TestCase {
   description: string;
   /** 仅 visual 用例使用：决定卡片直出渲染器。 */
   renderMode?: VisualRenderMode;
+  /** 仅画面用例：先自动规划，再分三阶段生成完整代码。 */
+  autoSplit?: boolean;
   /** 仅 context-speed 用例使用：默认上下文档位（token 数）。 */
   contextLengths?: number[];
-  /** 用例级最大输出 token 上限（视觉类用例通常需要 4096~8192）。 */
+  /** 画面/文本用例的上下文窗口预算；留空继承模型配置。 */
+  contextWindow?: number;
+  /** 画面/文本用例的最大输出 token 数（思考＋正文）；留空继承模型配置。 */
   maxTokens?: number;
   /** 提示词消息。context-speed 用例中可使用 {{CONTEXT}} 占位符插入动态上下文。 */
   messages: Array<{
@@ -107,6 +111,20 @@ export interface CaseModelRunResult {
   rawContent: string;
   metrics?: SpeedMetrics;
   repeatRuns?: SpeedMetrics[];
+  stages?: VisualGenerationStage[];
+  activeStage?: number;
+}
+
+export interface VisualGenerationStage {
+  title: string;
+  task: string;
+  kind: "planning" | "generation";
+  status: "pending" | "running" | "completed" | "error" | "aborted";
+  thinkingText: string;
+  answerText: string;
+  code?: string;
+  errorMessage?: string;
+  metrics?: SpeedMetrics;
 }
 
 export interface RunTarget {
@@ -137,7 +155,6 @@ export interface StartRunRequest {
   repeatCount: 1 | 3;
   overrideParams?: {
     temperature?: number;
-    maxTokens?: number;
   };
 }
 
@@ -146,7 +163,10 @@ export interface RunCaseMeta {
   title: string;
   kind: CaseKind;
   renderMode?: VisualRenderMode;
+  autoSplit?: boolean;
   contextLengths?: number[];
+  contextWindow?: number;
+  maxTokens?: number;
   attachmentNames?: string[];
 }
 
@@ -176,6 +196,23 @@ export interface RunSummary {
   repeatCount: 1 | 3;
   caseTitles: string[];
   modelNames: string[];
+  cases: RunCaseMeta[];
+  models: RunModelMeta[];
+  results: RunResultSummary[];
+}
+
+/** 历史列表使用的轻量结果，不包含模型正文、思考或阶段代码。 */
+export interface RunResultSummary {
+  caseId: string;
+  contextLength?: number;
+  modelId: string;
+  modelName: string;
+  status: CaseModelRunResult["status"];
+  errorMessage?: string;
+  metrics?: SpeedMetrics;
+  hasAnswer: boolean;
+  stageCount: number;
+  completedStageCount: number;
 }
 
 export type RunStreamEvent =
@@ -192,6 +229,14 @@ export type RunStreamEvent =
       repeatCount?: number;
     }
   | { type: "clear"; caseId: string; contextLength?: number; modelId: string }
+  | {
+      type: "stages";
+      caseId: string;
+      modelId: string;
+      stages: VisualGenerationStage[];
+      activeStage: number;
+      metrics?: SpeedMetrics;
+    }
   | {
       type: "delta";
       caseId: string;
