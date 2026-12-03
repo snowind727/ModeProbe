@@ -1,9 +1,9 @@
 import type { ModelConfigView, RunRecord, TestCase } from "@shared/types";
-import { Cpu, Gauge, History, Library, Moon, Sun } from "lucide-react";
+import { Cpu, Gauge, History, Library, Monitor, Moon, Sun } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api } from "./api/client";
 import { OxpeckerLogo } from "./components/OxpeckerLogo";
-import { applyTheme, readStoredTheme, type Theme } from "./lib/theme";
+import { watchTheme, readStoredTheme, type Theme } from "./lib/theme";
 import { ArenaPage } from "./pages/ArenaPage";
 import { CasesPage } from "./pages/CasesPage";
 import { ModelsPage } from "./pages/ModelsPage";
@@ -21,7 +21,7 @@ export function App() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    applyTheme(theme);
+    return watchTheme(theme);
   }, [theme]);
 
   const reload = useCallback(async () => {
@@ -80,15 +80,16 @@ export function App() {
           </nav>
 
           <div className="flex items-center justify-end">
-            <button
-              type="button"
-              onClick={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
-              title={theme === "light" ? "切换到深色主题" : "切换到浅色主题"}
-              aria-label={theme === "light" ? "切换到深色主题" : "切换到浅色主题"}
-              className="flex h-9 w-9 items-center justify-center rounded-full border border-line/80 bg-panel/90 text-fg-muted shadow-[0_2px_8px_rgba(15,23,42,0.04)] transition-colors hover:border-fg-faint hover:text-fg-strong dark:border-white/[0.08] dark:bg-panel/90 dark:shadow-none"
+            <label
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line/80 bg-panel/90 px-3 text-fg-muted shadow-[0_2px_8px_rgba(15,23,42,0.04)] transition-colors hover:border-fg-faint hover:text-fg-strong dark:border-white/[0.08] dark:bg-panel/90 dark:shadow-none"
             >
-              {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
-            </button>
+              {theme === "system" ? <Monitor size={15} /> : theme === "dark" ? <Moon size={15} /> : <Sun size={15} />}
+              <select aria-label="主题设置" value={theme} onChange={(event) => setTheme(event.target.value as Theme)} className="cursor-pointer bg-transparent text-xs outline-none">
+                <option value="system" className="bg-panel text-fg">跟随系统</option>
+                <option value="light" className="bg-panel text-fg">浅色</option>
+                <option value="dark" className="bg-panel text-fg">深色</option>
+              </select>
+            </label>
           </div>
         </div>
       </header>

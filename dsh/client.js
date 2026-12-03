@@ -95,11 +95,12 @@ html.dark .dsh-mp-icon-beak-bottom, html[data-theme="dark"] .dsh-mp-icon-beak-bo
 `;
 
     function readTheme() {
+      let saved;
       try {
-        return window.localStorage.getItem("modelprobe-theme") === "dark" ? "dark" : "light";
-      } catch {
-        return "light";
-      }
+        saved = window.localStorage.getItem("modelprobe-theme");
+      } catch {}
+      if (saved === "light" || saved === "dark") return saved;
+      return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     }
 
     function translateNow(ctx, key) {

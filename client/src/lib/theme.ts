@@ -1,20 +1,24 @@
-export type Theme = "light" | "dark";
+export type Theme = "system" | "light" | "dark";
 
 const STORAGE_KEY = "modelprobe-theme";
 
 export function readStoredTheme(): Theme {
-  if (typeof window === "undefined") return "light";
+  if (typeof window === "undefined") return "system";
   try {
-    return window.localStorage.getItem(STORAGE_KEY) === "dark" ? "dark" : "light";
+    const stored = window.localStorage.getItem(STORAGE_KEY);
+    return stored === "light" || stored === "dark" ? stored : "system";
   } catch {
-    return "light";
+    return "system";
   }
 }
 
 export function applyTheme(theme: Theme): void {
   if (typeof document === "undefined") return;
-  document.documentElement.dataset.theme = theme;
-  document.documentElement.classList.toggle("dark", theme === "dark");
+  const systemDark = typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const resolved = theme === "system" ? (systemDark ? "dark" : "light") : theme;
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.classList.toggle("dark", resolved === "dark");
   try {
     window.localStorage.setItem(STORAGE_KEY, theme);
   } catch {
@@ -22,11 +26,22 @@ export function applyTheme(theme: Theme): void {
   }
   try {
     if (window.parent && window.parent !== window) {
-      window.parent.postMessage({ type: "modelprobe-theme", theme }, "*");
+      window.parent.postMessage({ type: "modelprobe-theme", theme: resolved }, "*");
     }
   } catch {
     /* ignore cross-origin postMessage errors */
   }
+}
+
+export function watchTheme(theme: Theme): () => void {
+  applyTheme(theme);
+  if (theme !== "system" || typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return () => {};
+  }
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  const update = () => applyTheme(theme);
+  media.addEventListener("change", update);
+  return () => media.removeEventListener("change", update);
 }
 
 export function currentExportBg(): string {
