@@ -60,6 +60,18 @@ export const api = {
   clearRuns: () => request<{ ok: boolean }>(apiUrl("/api/runs"), { method: "DELETE" }),
 };
 
+export async function convertRecordingToMp4(recording: Blob, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetch(apiUrl("/api/recordings/mp4"), {
+    method: "POST", headers: { "Content-Type": recording.type.startsWith("video/mp4") ? "video/mp4" : "video/webm" }, body: recording, signal,
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => null) as { error?: string } | null;
+    throw new Error(result?.error ?? `视频转换失败（HTTP ${response.status}）`);
+  }
+  if (!response.headers.get("Content-Type")?.startsWith("video/mp4")) throw new Error("服务未返回有效的 MP4 视频");
+  return response.blob();
+}
+
 export async function streamRun(
   body: StartRunRequest,
   signal: AbortSignal,

@@ -16,6 +16,7 @@ import { api, streamRun } from "../api/client";
 import { ContextSpeedBoard } from "../components/ContextSpeedBoard";
 import { EngineTag } from "../components/EngineTag";
 import { ModelRunCard } from "../components/ModelRunCard";
+import type { CardReasoning } from "../components/ModelCardHeader";
 import { cellKey } from "../lib/format";
 import { applyRunEvent as applyEvent, type RunCellView } from "@shared/runEvents";
 
@@ -330,6 +331,19 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
     return cells.filter((cell) => cell.caseId === runMeta.caseId && runMeta.modelIds.includes(cell.modelId));
   }, [cells, runMeta]);
 
+  const cardReasoning = useMemo(() => {
+    const options: Record<string, CardReasoning | undefined> = {};
+    for (const [id, target] of Object.entries(runMeta?.targetsByModelId ?? {})) {
+      const model = models.find((provider) => provider.id === target.providerId)?.models?.find((item) => item.id === target.modelId);
+      if (model?.reasoningEnabled === false) continue;
+      const levels = [...(model?.reasoningEfforts ?? [])];
+      const effort = target.reasoningEffort ?? "";
+      if (effort && !levels.some((item) => item.level === effort)) levels.push({ level: effort, apiValue: effort });
+      if (levels.length) options[id] = { effort, levels };
+    }
+    return options;
+  }, [runMeta, models]);
+
   const done = viewCells.filter((cell) => cell.status === "completed" || cell.status === "error" || cell.status === "aborted").length;
   const progress = viewCells.length ? Math.round((done / viewCells.length) * 100) : 0;
 
@@ -541,36 +555,63 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
     }
   }
 
-  async function runSingleModel(modelId: string) {
-    if (!runMeta || running) return;
+  async function runSingleModel(modelId: string, effort?: string) {
+    if (!runMeta || running || abortRef.current) return;
     if (runMeta.attachmentNames?.length && !runMeta.attachments?.length) {
       setError("历史记录未保存原文档，请重新上传文档后再测");
       return;
     }
-    const target = runMeta.targetsByModelId[modelId];
-    if (!target) {
+    const originalTarget = runMeta.targetsByModelId[modelId];
+    if (!originalTarget) {
       setError("该记录缺少运行配置，请重新点击「开始评测」");
       return;
     }
+    const nextEffort = effort ?? originalTarget.reasoningEffort ?? "";
+    if (effort && !cardReasoning[modelId]?.levels.some((level) => level.level === effort)) {
+      setError("该模型未配置这个思考档位，请先在模型管理中设置");
+      return;
+    }
+    const nextModelId = targetKey(originalTarget.providerId, originalTarget.modelId, nextEffort);
+    if (nextModelId !== modelId && runMeta.modelIds.includes(nextModelId)) {
+      setError("已有相同模型和思考档位的卡片，请选择其他档位");
+      return;
+    }
+    let label = originalTarget.label ?? cells.find((cell) => cell.modelId === modelId)?.modelName ?? originalTarget.modelId;
+    if (effort !== undefined && nextEffort !== (originalTarget.reasoningEffort ?? "")) {
+      const suffix = originalTarget.reasoningEffort ? ` · ${originalTarget.reasoningEffort}` : "";
+      if (suffix && label.endsWith(suffix)) label = label.slice(0, -suffix.length);
+      if (nextEffort) label += ` · ${nextEffort}`;
+    }
+    const target: RunTarget = { ...originalTarget, reasoningEffort: nextEffort || undefined, label };
     setError("");
+    setRunMeta((prev) => {
+      if (!prev) return prev;
+      const targetsByModelId = { ...prev.targetsByModelId };
+      delete targetsByModelId[modelId];
+      targetsByModelId[nextModelId] = target;
+      return { ...prev, modelIds: prev.modelIds.map((id) => id === modelId ? nextModelId : id), targetsByModelId };
+    });
+    if (nextModelId !== modelId) {
+      setLocals((prev) => {
+        const next = { ...prev, [nextModelId]: prev[modelId] };
+        delete next[modelId];
+        return next;
+      });
+      setEngines((prev) => {
+        const next = { ...prev, [nextModelId]: prev[modelId] };
+        delete next[modelId];
+        return next;
+      });
+    }
     setCells((prev) =>
       prev.map((cell) =>
         cell.caseId === runMeta.caseId && cell.modelId === modelId
-          ? {
-              ...cell,
-              status: "pending",
-              errorMessage: undefined,
-              thinkingText: "",
-              answerText: "",
-              rawContent: "",
-              metrics: undefined,
-              liveTtftMs: null,
-            }
+          ? blankCell(cell.caseId, { id: nextModelId, name: label }, cell.contextLength)
           : cell,
       ),
     );
     setRunning(true);
-    setRunningModelId(modelId);
+    setRunningModelId(nextModelId);
     const controller = new AbortController();
     abortRef.current = controller;
     try {
@@ -592,7 +633,14 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
         },
       );
     } catch (err) {
-      if ((err as { name?: string }).name !== "AbortError") setError(err instanceof Error ? err.message : String(err));
+      const aborted = (err as { name?: string }).name === "AbortError";
+      const message = err instanceof Error ? err.message : String(err);
+      if (!aborted) setError(message);
+      setCells((prev) => prev.map((cell) =>
+        cell.caseId === runMeta.caseId && cell.modelId === nextModelId && ["pending", "warming_up", "running"].includes(cell.status)
+          ? { ...cell, status: aborted ? "aborted" : "error", errorMessage: aborted ? undefined : message }
+          : cell,
+      ));
     } finally {
       setRunning(false);
       setRunningModelId(null);
@@ -1143,13 +1191,14 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
               modelIds={runMeta.modelIds}
               locals={locals}
               engines={engines}
+              reasoning={cardReasoning}
               manual={runMeta.executionMode === "manual"}
               running={running}
               runningModelId={runningModelId}
               onRunModel={
                 runMeta.attachmentNames?.length && !runMeta.attachments?.length
                   ? undefined
-                  : (id) => void runSingleModel(id)
+                  : (id, effort) => void runSingleModel(id, effort)
               }
               onStopModel={(id) => void stopModel(id)}
             />
@@ -1169,15 +1218,15 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
                   cell={cell}
                   isLocal={locals[cell.modelId]}
                   engine={engines[cell.modelId]}
+                  reasoning={cardReasoning[cell.modelId]}
                   compact={runMeta.modelIds.length > 1}
                   renderMode={runMeta.renderMode}
                   highlightTtft={best.comparable && cell.metrics?.ttftMs === best.ttft}
                   highlightDecode={best.comparable && cell.metrics?.decodeTokensPerSec === best.speed}
                   highlightPrefill={best.comparable && cell.metrics?.prefillTokensPerSec === best.prefill}
                   onRun={
-                    !(runMeta.attachmentNames?.length && !runMeta.attachments?.length) &&
-                    (runMeta.executionMode === "manual" || cell.status === "error")
-                      ? () => void runSingleModel(cell.modelId)
+                    !(runMeta.attachmentNames?.length && !runMeta.attachments?.length)
+                      ? (effort) => void runSingleModel(cell.modelId, effort)
                       : undefined
                   }
                   onStop={() => void stopModel(cell.modelId)}

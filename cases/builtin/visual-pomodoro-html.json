@@ -3,7 +3,6 @@
   "title": "番茄钟",
   "kind": "visual",
   "renderMode": "html",
-  "autoSplit": true,
   "description": "单文件前端工程与 UI 审美测试：生成可直接交互运行的番茄钟心流工作台，对比视觉设计、动效质感与交互完整度。",
   "messages": [
     {

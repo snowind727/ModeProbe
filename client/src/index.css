@@ -130,6 +130,32 @@ select {
   background: var(--mp-scroll-thumb-hover);
 }
 
+.mp-metrics {
+  container: mp-metrics / inline-size;
+}
+
+.mp-metrics-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container mp-metrics (min-width: 288px) {
+  .mp-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container mp-metrics (min-width: 480px) {
+  .mp-metrics-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container mp-metrics (min-width: 960px) {
+  .mp-metrics-grid:not(.mp-metrics-compact) {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
 .md-body {
   font-size: 14px;
   line-height: 1.75;

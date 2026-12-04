@@ -1,10 +1,10 @@
 import type { CaseModelRunResult, InferenceEngine } from "@shared/types";
-import { Brain, Check, ChevronDown, Copy, FileText, Maximize2, MessageSquareText, Play, RotateCcw, Square, X } from "lucide-react";
+import { Brain, Check, ChevronDown, Copy, FileText, Maximize2, MessageSquareText, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { fmtContextLabel, fmtMs } from "../lib/format";
-import { EngineTag } from "./EngineTag";
+import { ModelCardHeader, type CardReasoning } from "./ModelCardHeader";
 import { MetricsGrid } from "./MetricsGrid";
 
 export type SpeedCell = CaseModelRunResult & { attempt?: number; repeatCount?: number; liveTtftMs?: number | null };
@@ -18,10 +18,11 @@ interface Props {
   modelIds: string[];
   locals: Record<string, boolean>;
   engines?: Record<string, InferenceEngine | undefined>;
+  reasoning?: Record<string, CardReasoning | undefined>;
   manual?: boolean;
   running?: boolean;
   runningModelId?: string | null;
-  onRunModel?: (modelId: string) => void;
+  onRunModel?: (modelId: string, effort?: string) => void;
   onStopModel?: (modelId: string) => void;
 }
 
@@ -75,6 +76,7 @@ export function ContextSpeedBoard({
   modelIds,
   locals,
   engines,
+  reasoning,
   manual,
   running,
   runningModelId,
@@ -217,6 +219,7 @@ export function ContextSpeedBoard({
               name={model.name}
               isLocal={model.isLocal}
               engine={model.engine}
+              reasoning={reasoning?.[model.id]}
               color={model.color}
               compact={modelMeta.length > 1}
               items={modelCells}
@@ -224,7 +227,7 @@ export function ContextSpeedBoard({
               manual={manual}
               isThisRunning={runningModelId === model.id}
               runDisabled={!!running || (!!runningModelId && runningModelId !== model.id)}
-              onRun={onRunModel ? () => onRunModel(model.id) : undefined}
+              onRun={onRunModel ? (effort) => onRunModel(model.id, effort) : undefined}
               onStop={onStopModel ? () => onStopModel(model.id) : undefined}
             />
           );
@@ -358,6 +361,7 @@ function SpeedModelCard({
   name,
   isLocal,
   engine,
+  reasoning,
   color,
   compact,
   items,
@@ -371,6 +375,7 @@ function SpeedModelCard({
   name: string;
   isLocal: boolean;
   engine?: InferenceEngine;
+  reasoning?: CardReasoning;
   color: string;
   compact?: boolean;
   items: Array<{ length: number; cell: SpeedCell }>;
@@ -378,7 +383,7 @@ function SpeedModelCard({
   manual?: boolean;
   isThisRunning?: boolean;
   runDisabled?: boolean;
-  onRun?: () => void;
+  onRun?: (effort?: string) => void;
   onStop?: () => void;
 }) {
   const thinkRef = useRef<HTMLPreElement>(null);
@@ -476,70 +481,22 @@ function SpeedModelCard({
   return (
     <>
     <article className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-card">
-      <header className="flex items-center justify-between gap-3 border-b border-line/80 px-4 py-3.5 dark:border-white/[0.06]">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span
-            className={`h-2.5 w-2.5 shrink-0 rounded-full ${live ? "dot-live" : ""}`}
-            style={{
-              backgroundColor: live
-                ? color
-                : cardStatus === "completed"
-                  ? "#10B981"
-                  : cardStatus === "error"
-                    ? "#F43F5E"
-                    : color,
-            }}
-          />
-          <h3 className="truncate text-sm font-semibold text-fg-strong">{name}</h3>
-          <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[11px] text-fg-muted dark:bg-white/[0.05]">
-            {isLocal ? "本地" : "云端"}
-          </span>
-          <EngineTag engine={engine} />
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {liveItem?.cell.attempt && liveItem.cell.repeatCount && liveItem.cell.repeatCount > 1 ? (
-            <span className="font-mono text-[11px] text-fg-faint">
-              {liveItem.cell.attempt}/{liveItem.cell.repeatCount}
-            </span>
-          ) : null}
-          {live && onStop ? (
-            <button
-              type="button"
-              data-export-ignore="true"
-              onClick={onStop}
-              className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-rose-400"
-            >
-              <Square size={10} /> 停止
-            </button>
-          ) : (manual || cardStatus === "error") && onRun && !isThisRunning ? (
-            <button
-              type="button"
-              data-export-ignore="true"
-              disabled={runDisabled}
-              onClick={onRun}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                hasStarted
-                  ? "border border-line bg-surface/70 text-fg hover:border-fg-faint hover:text-fg-strong"
-                  : "bg-accent text-accent-fg hover:bg-accent-hover"
-              }`}
-            >
-              {hasStarted ? <RotateCcw size={11} /> : <Play size={11} />}
-              {cardStatus === "error" ? "重试" : hasStarted ? "重跑" : "运行"}
-            </button>
-          ) : null}
-          <span
-            className={`rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums ${
-              cardStatus === "completed"
-                ? "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300"
-                : cardStatus === "error"
-                  ? "bg-rose-500/12 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
-                  : "bg-surface text-fg-muted dark:bg-white/[0.06]"
-            }`}
-          >
-            {statusLabel}
-          </span>
-        </div>
-      </header>
+      <ModelCardHeader
+        cell={{
+          modelName: name,
+          status: cardStatus,
+          attempt: liveItem?.cell.attempt,
+          repeatCount: liveItem?.cell.repeatCount,
+        }}
+        engine={engine}
+        reasoning={reasoning}
+        statusLabel={statusLabel}
+        liveColor={color}
+        onRun={((manual || hasStarted) && !isThisRunning) ? onRun : undefined}
+        onStop={onStop}
+        runDisabled={runDisabled}
+        runLabel={cardStatus === "error" ? "重试" : hasStarted ? "重跑" : "运行"}
+      />
 
       {/* 醒目的 KPI 指标砖区域 */}
       <div className="space-y-3 bg-surface/30 p-3.5 dark:bg-black/15">

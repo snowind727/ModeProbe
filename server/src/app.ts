@@ -4,6 +4,7 @@ import path from "node:path";
 import { casesRouter } from "./routes/cases";
 import { modelsRouter } from "./routes/models";
 import { runsRouter } from "./routes/runs";
+import { recordingsRouter } from "./routes/recordings";
 import { HttpError, REPO_ROOT } from "./services/storage";
 
 /** DSH 插件挂载前缀。页面和 /api 都在这下面，不占用 3456。 */
@@ -24,6 +25,7 @@ export function createProbeApp(options?: { staticDir?: string | false }): expres
   app.use("/api/models", modelsRouter);
   app.use("/api/cases", casesRouter);
   app.use("/api/runs", runsRouter);
+  app.use("/api/recordings", recordingsRouter);
 
   if (staticDir !== false) {
     attachStatic(app, staticDir);

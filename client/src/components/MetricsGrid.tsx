@@ -1,6 +1,6 @@
 import type { SpeedMetrics } from "@shared/types";
 import { Clock, Cpu, Gauge, Layers, MemoryStick, Zap } from "lucide-react";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 
 interface Props {
   metrics?: SpeedMetrics;
@@ -63,50 +63,48 @@ export function MetricsGrid({
     : { num: "—", unit: "" };
 
   return (
-    <div
-      className={`grid gap-2.5 ${
-        compact ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-6"
-      }`}
-    >
-      <KpiTile
-        icon={<Zap size={12} />}
-        label="首字延迟"
-        num={ttft.num}
-        unit={ttft.unit}
-        hot={hotTtft}
-      />
-      <KpiTile
-        icon={<Gauge size={12} />}
-        label="Token 输出速度"
-        num={decode.num}
-        unit={decode.unit}
-        hot={hotDecode}
-        primary
-      />
-      <KpiTile
-        icon={<Cpu size={12} />}
-        label="预填充速度"
-        num={prefill.num}
-        unit={prefill.unit}
-        hot={hotPrefill}
-      />
-      <KpiTile
-        icon={<Clock size={12} />}
-        label="总耗时"
-        num={total.num}
-        unit={total.unit}
-      />
-      <TokenTile metrics={metrics} />
-      <KpiTile
-        icon={<MemoryStick size={12} />}
-        label="任务内存增量"
-        num={memoryDelta.num}
-        unit={memoryDelta.unit}
-        sub={isLocal && metrics?.processMemorySource === "rss" ? "RSS" : undefined}
-        title={isLocal
-          ? `任务内存增量 = 请求期间的采样峰值 − 请求前基线。开启预热可先加载模型，排除模型加载的增长。已存在的 KV 缓存和内存池计入基线，复用它们不产生新的内存增量。共享服务的其他请求也可能影响结果。进程峰值：${memory.num} ${memory.unit}。${metrics?.processMemorySource === "rss" ? "当前使用 RSS，可能无法完整反映 Metal/MLX 分配。" : !metrics?.processMemorySource ? "旧记录使用旧采样方式，需重新评测以获得字节级采样结果。" : "macOS 使用字节级物理内存采样。"}`
-          : "云端模型不采集本机进程内存。"}
-      />
+    <div className="mp-metrics">
+      <div className={`mp-metrics-grid grid gap-2.5 ${compact ? "mp-metrics-compact" : ""}`}>
+        <KpiTile
+          icon={<Zap size={12} />}
+          label="首字延迟"
+          num={ttft.num}
+          unit={ttft.unit}
+          hot={hotTtft}
+        />
+        <KpiTile
+          icon={<Gauge size={12} />}
+          label="Token 输出速度"
+          num={decode.num}
+          unit={decode.unit}
+          hot={hotDecode}
+          primary
+        />
+        <KpiTile
+          icon={<Cpu size={12} />}
+          label="预填充速度"
+          num={prefill.num}
+          unit={prefill.unit}
+          hot={hotPrefill}
+        />
+        <KpiTile
+          icon={<Clock size={12} />}
+          label="总耗时"
+          num={total.num}
+          unit={total.unit}
+        />
+        <TokenTile metrics={metrics} />
+        <KpiTile
+          icon={<MemoryStick size={12} />}
+          label="任务内存增量"
+          num={memoryDelta.num}
+          unit={memoryDelta.unit}
+          sub={isLocal && metrics?.processMemorySource === "rss" ? "RSS" : undefined}
+          title={isLocal
+            ? `任务内存增量 = 请求期间的采样峰值 − 请求前基线。开启预热可先加载模型，排除模型加载的增长。已存在的 KV 缓存和内存池计入基线，复用它们不产生新的内存增量。共享服务的其他请求也可能影响结果。进程峰值：${memory.num} ${memory.unit}。${metrics?.processMemorySource === "rss" ? "当前使用 RSS，可能无法完整反映 Metal/MLX 分配。" : !metrics?.processMemorySource ? "旧记录使用旧采样方式，需重新评测以获得字节级采样结果。" : "macOS 使用字节级物理内存采样。"}`
+            : "云端模型不采集本机进程内存。"}
+        />
+      </div>
     </div>
   );
 }
@@ -141,12 +139,12 @@ function KpiTile({
             : "border-line/80 bg-surface/65 dark:border-white/[0.07] dark:bg-white/[0.025]"
       }`}
     >
-      <div className="flex min-h-5 items-center justify-between gap-1.5">
-        <span className="inline-flex min-h-5 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-fg-muted">
+      <div className="flex min-h-5 min-w-0 items-center justify-between gap-1.5">
+        <span title={label} className="inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-fg-muted">
           <span className={`shrink-0 ${hot ? "text-emerald-500 dark:text-emerald-300" : primary ? "text-accent" : "text-fg-faint"}`}>
             {icon}
           </span>
-          <span>{label}</span>
+          <span className="truncate">{label}</span>
         </span>
         {sub && (
           <span className="shrink-0 whitespace-nowrap rounded bg-panel/80 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-fg-muted dark:bg-white/[0.06]">
@@ -154,20 +152,20 @@ function KpiTile({
           </span>
         )}
       </div>
-      <div className="mt-2 flex items-baseline gap-1 whitespace-nowrap">
+      <MetricValue valueKey={`${num} ${unit}`}>
         <span
-          className={`font-mono text-lg font-semibold leading-none tracking-tight tabular-nums sm:text-[19px] ${
+          className={
             hot
               ? "text-emerald-600 dark:text-emerald-300"
               : primary && num !== "—"
                 ? "text-accent-text dark:text-cyan-200"
                 : "text-fg-strong"
-          }`}
+          }
         >
           {num}
         </span>
-        {unit && <span className="font-mono text-[11px] font-normal text-fg-muted">{unit}</span>}
-      </div>
+        {unit && <span className="text-[11px] font-normal text-fg-muted">{unit}</span>}
+      </MetricValue>
     </div>
   );
 }
@@ -176,24 +174,61 @@ function TokenTile({ metrics }: { metrics?: SpeedMetrics }) {
   const prefix = metrics?.tokenCountSource === "estimated" ? "~" : "";
   return (
     <div className="flex min-w-0 flex-col rounded-xl border border-line/80 bg-surface/65 px-3 py-2.5 dark:border-white/[0.07] dark:bg-white/[0.025]">
-      <span className="inline-flex min-h-5 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-fg-muted">
+      <span title="Token 输出｜思考" className="inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-fg-muted">
         <span className="shrink-0 text-fg-faint">
           <Layers size={12} />
         </span>
-        <span>Token 输出｜思考</span>
+        <span className="truncate">Token 输出｜思考</span>
       </span>
       {metrics ? (
-        <div className="mt-2 flex items-baseline gap-1 whitespace-nowrap font-mono text-lg font-semibold leading-none tracking-tight tabular-nums text-fg-strong sm:text-[19px]">
+        <MetricValue valueKey={`${prefix}${metrics.answerTokens}｜${metrics.thinkingTokens}`}>
           <span>
             {prefix}
             {metrics.answerTokens}
           </span>
           <span className="text-sm font-normal text-fg-faint">｜</span>
           <span>{metrics.thinkingTokens}</span>
-        </div>
+        </MetricValue>
       ) : (
-        <div className="mt-2 font-mono text-lg font-semibold leading-none text-fg-strong sm:text-[19px]">—</div>
+        <MetricValue valueKey="—">—</MetricValue>
       )}
+    </div>
+  );
+}
+
+function MetricValue({ children, valueKey }: { children: ReactNode; valueKey: string }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const valueRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    const value = valueRef.current;
+    if (!container || !value) return;
+    let disposed = false;
+    const fit = () => {
+      if (disposed || !container.clientWidth) return;
+      let size = 19;
+      value.style.fontSize = `${size}px`;
+      while (value.getBoundingClientRect().width > container.clientWidth && size > 10) {
+        size -= 0.5;
+        value.style.fontSize = `${size}px`;
+      }
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(container);
+    void document.fonts.ready.then(fit);
+    return () => {
+      disposed = true;
+      observer.disconnect();
+    };
+  }, [valueKey]);
+
+  return (
+    <div ref={containerRef} title={valueKey} className="mt-2 flex h-6 min-w-0 items-center overflow-hidden">
+      <div ref={valueRef} className="inline-flex shrink-0 items-baseline gap-1 whitespace-nowrap font-mono text-[19px] font-semibold leading-none tracking-tight tabular-nums text-fg-strong">
+        {children}
+      </div>
     </div>
   );
 }
