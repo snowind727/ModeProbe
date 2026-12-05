@@ -1,6 +1,6 @@
 # ModelProbe（模型探针）
 
-本地与云端大模型测速及实战效果对比工作台，支持作为独立 Web 应用运行，也可作为 DeepSeek Harness（DSH）本地插件直接打开。
+大模型测速，及实战效果对比。支持作为独立 Web 应用运行，也可作为 DeepSeek Harness（DSH）插件。
 
 ![ModelProbe 评测台：上下文测速与多模型对比](docs/images/modelprobe-preview.png)
 

@@ -1,4 +1,5 @@
-import type { CaseModelRunResult, InferenceEngine, VisualRenderMode } from "@shared/types";
+import type { RunCellView } from "@shared/runEvents";
+import type { InferenceEngine, VisualRenderMode } from "@shared/types";
 import { buildRecordingBridge } from "@shared/recordingBridge";
 import { AlertTriangle, Brain, Check, ChevronDown, Code2, Copy, Eye, Maximize2, MessageSquareText, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
@@ -11,7 +12,7 @@ import { RecordingControls } from "./RecordingControls";
 import { useCanvasRecording } from "../lib/useCanvasRecording";
 
 interface Props {
-  cell: CaseModelRunResult & { attempt?: number; repeatCount?: number; liveTtftMs?: number | null };
+  cell: RunCellView;
   isLocal?: boolean;
   engine?: InferenceEngine;
   compact?: boolean;
@@ -59,13 +60,14 @@ export function ModelRunCard({
   const answerLastTopRef = useRef(0);
   const metrics = cell.metrics;
   const live = cell.status === "running" || cell.status === "warming_up";
+  const displayMetrics = cell.status === "running" ? (cell.liveMetrics ?? metrics) : metrics;
 
   const selectedStage = cell.stages?.[selectedStageIndex ?? cell.activeStage ?? -1];
   const recording = useCanvasRecording(`${cell.modelName}${selectedStage ? `-${selectedStage.title}` : ""}`);
   const resetRecording = recording.reset;
   const shownThinking = selectedStage?.thinkingText ?? cell.thinkingText;
   const shownAnswer = selectedStage?.answerText ?? cell.answerText;
-  const thinkingMetrics = cell.stages?.length ? selectedStage?.metrics : metrics;
+  const thinkingMetrics = cell.stages?.length ? selectedStage?.metrics : displayMetrics;
   const visualCode = useMemo(() => {
     if (!renderMode) return null;
     if (cell.stages?.length) {
@@ -168,8 +170,9 @@ export function ModelRunCard({
           </button>
           <div id={metricsPanelId} hidden={!metricsOpen}>
             <MetricsGrid
-              metrics={metrics}
+              metrics={displayMetrics}
               liveTtftMs={cell.liveTtftMs}
+              live={cell.status === "running"}
               isLocal={isLocal}
               compact={compact}
               hotTtft={highlightTtft}

@@ -1,3 +1,4 @@
+import type { RunCellView } from "@shared/runEvents";
 import type { CaseModelRunResult, InferenceEngine } from "@shared/types";
 import { Brain, Check, ChevronDown, Copy, FileText, Maximize2, MessageSquareText, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -7,7 +8,7 @@ import { fmtContextLabel, fmtMs } from "../lib/format";
 import { ModelCardHeader, type CardReasoning } from "./ModelCardHeader";
 import { MetricsGrid } from "./MetricsGrid";
 
-export type SpeedCell = CaseModelRunResult & { attempt?: number; repeatCount?: number; liveTtftMs?: number | null };
+export type SpeedCell = RunCellView;
 
 type MetricTab = "decode" | "prefill" | "ttft" | "memory";
 
@@ -406,6 +407,11 @@ function SpeedModelCard({
   const hasStarted = items.some((item) => item.cell.status !== "pending");
 
   const activeCell = liveItem?.cell ?? [...items].reverse().find((item) => item.cell.thinkingText || item.cell.answerText)?.cell;
+  const activeCellMetrics = activeCell
+    ? activeCell.status === "running"
+      ? (activeCell.liveMetrics ?? activeCell.metrics)
+      : activeCell.metrics
+    : undefined;
 
   useEffect(() => {
     const el = thinkRef.current;
@@ -502,6 +508,7 @@ function SpeedModelCard({
       <div className="space-y-3 bg-surface/30 p-3.5 dark:bg-black/15">
         {items.map(({ length, cell }) => {
           const metrics = cell.metrics;
+          const displayMetrics = cell.status === "running" ? (cell.liveMetrics ?? metrics) : metrics;
           const best = bestByLength.get(length);
           const hotTtft = !!best?.comparable && metrics?.ttftMs === best.ttft;
           const hotDecode = !!best?.comparable && metrics?.decodeTokensPerSec === best.decode;
@@ -525,8 +532,9 @@ function SpeedModelCard({
                 </div>
               )}
               <MetricsGrid
-                metrics={metrics}
+                metrics={displayMetrics}
                 liveTtftMs={cell.liveTtftMs}
+                live={cell.status === "running"}
                 isLocal={isLocal}
                 compact={compact}
                 hotTtft={hotTtft}
@@ -558,9 +566,15 @@ function SpeedModelCard({
                   <Brain size={13} className="text-amber-500 dark:text-amber-300" />
                   <span>思考过程</span>
                   <span className="font-mono text-[11px] font-normal tabular-nums text-fg-faint">
-                    {activeCell.contextLength ? fmtContextLabel(activeCell.contextLength) : ""}
-                    {activeCell.metrics?.thinkingMs != null ? ` · ${fmtMs(activeCell.metrics.thinkingMs)}` : ""}
-                    {activeCell.metrics?.thinkingTokens ? ` · ${activeCell.metrics.thinkingTokens} tok` : ""}
+                    {[
+                      activeCell.contextLength ? fmtContextLabel(activeCell.contextLength) : "",
+                      activeCellMetrics?.thinkingMs != null ? fmtMs(activeCellMetrics.thinkingMs) : "",
+                      activeCellMetrics?.thinkingTokens
+                        ? `${activeCellMetrics.tokenCountSource === "estimated" ? "~" : ""}${activeCellMetrics.thinkingTokens} tok`
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                 </span>
                 <ChevronDown size={14} className={`text-fg-faint transition-transform ${thinkOpen ? "" : "-rotate-90"}`} />

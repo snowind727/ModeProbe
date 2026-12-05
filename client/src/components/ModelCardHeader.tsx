@@ -61,7 +61,7 @@ function ModelName({ name }: { name: string }) {
   }, [name]);
 
   return (
-    <h3 ref={containerRef} className="min-w-0 flex-1 truncate text-sm font-semibold leading-5 text-fg-strong" title={name}>
+    <h3 ref={containerRef} className="min-w-0 truncate text-sm font-semibold leading-5 text-fg-strong" title={name}>
       <span ref={textRef}>{name}</span>
     </h3>
   );
@@ -70,6 +70,7 @@ function ModelName({ name }: { name: string }) {
 export function ModelCardHeader({ cell, engine, statusLabel, liveColor, runLabel, reasoning, onRun, onStop, runDisabled }: Props) {
   const live = cell.status === "running" || cell.status === "warming_up";
   const actionLabel = runLabel ?? (cell.status === "pending" ? "运行" : cell.status === "error" ? "重试" : "重跑");
+  const rerunReasoning = actionLabel === "运行" ? undefined : reasoning;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [selectedEffort, setSelectedEffort] = useState("");
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -109,9 +110,9 @@ export function ModelCardHeader({ cell, engine, statusLabel, liveColor, runLabel
           }`}
         />
         <ModelName name={cell.modelName} />
+        <EngineTag engine={engine} />
       </div>
       <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-        <EngineTag engine={engine} />
         {cell.attempt && cell.repeatCount && cell.repeatCount > 1 ? (
           <span className="font-mono text-[11px] text-fg-faint">{cell.attempt}/{cell.repeatCount}</span>
         ) : null}
@@ -133,15 +134,15 @@ export function ModelCardHeader({ cell, engine, statusLabel, liveColor, runLabel
             data-export-ignore="true"
             disabled={runDisabled}
             onClick={() => {
-              if (reasoning) {
-                setSelectedEffort(reasoning.effort);
+              if (rerunReasoning) {
+                setSelectedEffort(rerunReasoning.effort);
                 setDialogOpen(true);
               } else {
                 onRun();
               }
             }}
             aria-label={actionLabel}
-            title={reasoning ? "修改思考档位并重跑此卡片" : actionLabel}
+            title={rerunReasoning ? "修改思考档位并重跑此卡片" : actionLabel}
             className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
               actionLabel === "运行"
                 ? "bg-accent text-accent-fg hover:bg-accent-hover"
@@ -153,7 +154,7 @@ export function ModelCardHeader({ cell, engine, statusLabel, liveColor, runLabel
         ) : null}
       </div>
     </header>
-    {dialogOpen && reasoning && createPortal(
+    {dialogOpen && rerunReasoning && createPortal(
       <dialog
         ref={dialogRef}
         aria-labelledby={dialogTitleId}
@@ -181,7 +182,7 @@ export function ModelCardHeader({ cell, engine, statusLabel, liveColor, runLabel
           <label htmlFor={effortSelectId} className="mb-2 mt-4 block text-xs font-medium text-fg-strong">思考档位</label>
           <select id={effortSelectId} autoFocus value={selectedEffort} onChange={(event) => setSelectedEffort(event.target.value)} className="w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-fg-strong">
             <option value="">默认</option>
-            {reasoning.levels.map((item) => (
+            {rerunReasoning.levels.map((item) => (
               <option key={item.level} value={item.level}>{item.level === "off" ? "关闭思考" : item.level}</option>
             ))}
           </select>

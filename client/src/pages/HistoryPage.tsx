@@ -207,7 +207,9 @@ export function HistoryPage({ onReplay }: { onReplay: (id: string) => Promise<vo
                 {[...new Set(item.cases.map((testCase) => CASE_KIND_LABELS[testCase.kind]))].map((label) => <span key={label} className={badgeCls}>{label}</span>)}
                 <span className={badgeCls}>{item.executionMode === "parallel" ? "并发" : item.executionMode === "manual" ? "手动" : "串行"}</span>
                 <span className={badgeCls}>{item.warmup ? "预热" : "未预热"}</span>
-                <span className={badgeCls}>{item.repeatCount === 3 ? "3 次均值" : "单次"}</span>
+                {item.cases.some((testCase) => testCase.kind === "context-speed") && (
+                  <span className={badgeCls}>{item.repeatCount === 3 ? "3 次均值" : "单次"}</span>
+                )}
                 {item.cases.some((testCase) => testCase.kind === "visual") && <span className={badgeCls}>{planned ? "规划执行" : "一次执行"}</span>}
               </div>
               <div className="mt-3 space-y-1 text-sm leading-5 text-fg-muted">

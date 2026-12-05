@@ -1,6 +1,11 @@
-import type { CaseModelRunResult, RunStreamEvent } from "./types";
+import type { CaseModelRunResult, RunStreamEvent, SpeedMetrics } from "./types";
 
-export type RunCellView = CaseModelRunResult & { attempt?: number; repeatCount?: number; liveTtftMs?: number | null };
+export type RunCellView = CaseModelRunResult & {
+  attempt?: number;
+  repeatCount?: number;
+  liveTtftMs?: number | null;
+  liveMetrics?: SpeedMetrics;
+};
 
 function matchesCell(cell: RunCellView, caseId: string, modelId: string, contextLength?: number): boolean {
   return cell.caseId === caseId && cell.modelId === modelId && cell.contextLength === contextLength;
@@ -17,6 +22,7 @@ export function applyRunEvent(prev: RunCellView[], event: RunStreamEvent): RunCe
             attempt: event.attempt,
             repeatCount: event.repeatCount,
             modelName: event.modelName || cell.modelName,
+            ...(event.status !== "running" ? { liveMetrics: undefined } : {}),
           }
         : cell,
     );
@@ -24,7 +30,16 @@ export function applyRunEvent(prev: RunCellView[], event: RunStreamEvent): RunCe
   if (event.type === "clear") {
     return prev.map((cell) =>
       matchesCell(cell, event.caseId, event.modelId, event.contextLength)
-        ? { ...cell, thinkingText: "", answerText: "", rawContent: "", liveTtftMs: null, stages: undefined, activeStage: undefined }
+        ? {
+            ...cell,
+            thinkingText: "",
+            answerText: "",
+            rawContent: "",
+            liveTtftMs: null,
+            liveMetrics: undefined,
+            stages: undefined,
+            activeStage: undefined,
+          }
         : cell,
     );
   }
@@ -35,6 +50,7 @@ export function applyRunEvent(prev: RunCellView[], event: RunStreamEvent): RunCe
           thinkingText: event.stages[event.activeStage]?.thinkingText ?? "",
           answerText: event.stages[event.activeStage]?.answerText ?? "",
           liveTtftMs: null,
+          liveMetrics: undefined,
         }
       : cell);
   }
@@ -44,6 +60,19 @@ export function applyRunEvent(prev: RunCellView[], event: RunStreamEvent): RunCe
         ? { ...cell, liveTtftMs: event.ttftMs }
         : cell,
     );
+  }
+  if (event.type === "metrics") {
+    return prev.map((cell) => {
+      if (!matchesCell(cell, event.caseId, event.modelId, event.contextLength)) return cell;
+      return {
+        ...cell,
+        liveMetrics: event.metrics,
+        liveTtftMs: event.metrics.ttftMs ?? cell.liveTtftMs,
+        stages: event.stageMetrics && cell.stages
+          ? cell.stages.map((stage, index) => (index === cell.activeStage ? { ...stage, metrics: event.stageMetrics } : stage))
+          : cell.stages,
+      };
+    });
   }
   if (event.type === "delta") {
     return prev.map((cell) => {
@@ -59,7 +88,7 @@ export function applyRunEvent(prev: RunCellView[], event: RunStreamEvent): RunCe
   if (event.type === "result") {
     return prev.map((cell) =>
       matchesCell(cell, event.result.caseId, event.result.modelId, event.result.contextLength)
-        ? { ...cell, ...event.result }
+        ? { ...cell, ...event.result, liveMetrics: undefined, liveTtftMs: null }
         : cell,
     );
   }

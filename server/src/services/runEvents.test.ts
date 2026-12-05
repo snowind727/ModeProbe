@@ -39,3 +39,53 @@ test("stage events preserve earlier artifacts, stream the current stage, and sur
   assert.equal(cells[0].activeStage, undefined);
   assert.equal(cells[0].answerText, "");
 });
+
+test("metrics events update live metrics and active stage metrics, then clear on result or reset", () => {
+  const initial: RunCellView = {
+    caseId: "speed", contextLength: 2048, modelId: "a", modelName: "a", status: "running",
+    thinkingText: "", answerText: "", rawContent: "",
+  };
+  const liveSnapshot = {
+    ttftMs: 420, thinkingMs: 300, decodeMs: 600, totalMs: 1020,
+    promptTokens: 2048, thinkingTokens: 15, answerTokens: 25, completionTokens: 40,
+    tokenCountSource: "estimated" as const, prefillTokensPerSec: 4876.2, decodeTokensPerSec: 65,
+    e2eTokensPerSec: 39.2, processMemoryMb: 1200, processMemoryDeltaMb: 32,
+  };
+  let cells = applyRunEvent([initial], {
+    type: "metrics", caseId: "speed", contextLength: 2048, modelId: "a", metrics: liveSnapshot,
+  });
+  assert.deepEqual(cells[0].liveMetrics, liveSnapshot);
+  assert.equal(cells[0].liveTtftMs, 420);
+  assert.equal(cells[0].metrics, undefined);
+
+  const finalMetrics = { ...liveSnapshot, totalMs: 1250, tokenCountSource: "usage" as const };
+  cells = applyRunEvent(cells, {
+    type: "result", result: { ...initial, status: "completed", metrics: finalMetrics },
+  });
+  assert.equal(cells[0].liveMetrics, undefined);
+  assert.equal(cells[0].liveTtftMs, null);
+  assert.deepEqual(cells[0].metrics, finalMetrics);
+
+  // Stage-level live metrics update the active stage without mutating earlier stages.
+  const staged: RunCellView = {
+    caseId: "visual", modelId: "a", modelName: "a", status: "running",
+    thinkingText: "", answerText: "", rawContent: "", activeStage: 1,
+    stages: [
+      { title: "规划", task: "规划", kind: "planning", status: "completed", thinkingText: "", answerText: "", metrics: finalMetrics },
+      { title: "阶段 1", task: "基础", kind: "generation", status: "running", thinkingText: "", answerText: "" },
+    ],
+  };
+  const stageLive = { ...liveSnapshot, totalMs: 500 };
+  const combinedLive = { ...liveSnapshot, totalMs: 1750 };
+  const updatedStaged = applyRunEvent([staged], {
+    type: "metrics", caseId: "visual", modelId: "a", metrics: combinedLive, stageMetrics: stageLive,
+  });
+  assert.deepEqual(updatedStaged[0].liveMetrics, combinedLive);
+  assert.deepEqual(updatedStaged[0].stages![1].metrics, stageLive);
+  assert.deepEqual(updatedStaged[0].stages![0].metrics, finalMetrics);
+
+  const errored = applyRunEvent(updatedStaged, {
+    type: "status", caseId: "visual", modelId: "a", modelName: "a", status: "error", errorMessage: "失败",
+  });
+  assert.equal(errored[0].liveMetrics, undefined);
+});

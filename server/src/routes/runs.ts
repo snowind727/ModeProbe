@@ -185,6 +185,7 @@ async function handleStream(req: Request, res: Response) {
   }
   const stepByKey = new Map(steps.map((step) => [step.stepKey, step]));
 
+  const requestRepeatCount: 1 | 3 = cases.some((testCase) => testCase.kind === "context-speed") ? repeatCount : 1;
   const runId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const request: StartRunRequest = {
     caseIds,
@@ -193,7 +194,7 @@ async function handleStream(req: Request, res: Response) {
     contextLengths: overrideLengths,
     executionMode,
     warmup: !!body.warmup,
-    repeatCount,
+    repeatCount: requestRepeatCount,
     overrideParams: body.overrideParams,
   };
 
@@ -309,11 +310,12 @@ async function handleStream(req: Request, res: Response) {
           contextWindow: contextWindows.get(modelId),
           maxTokens: model.defaultParams?.maxTokens,
         });
+        const cellRepeatCount: 1 | 3 = testCase.kind === "context-speed" ? repeatCount : 1;
         const repeats = [];
         let last: Awaited<ReturnType<typeof runChat>> | null = null;
         const modelSignal = signalForModel(modelId);
         try {
-          for (let attempt = 1; attempt <= repeatCount; attempt += 1) {
+          for (let attempt = 1; attempt <= cellRepeatCount; attempt += 1) {
             if (abort.signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
             if (modelAborts.get(modelId)?.signal.aborted) {
               stoppedModels.add(modelId);
@@ -335,7 +337,7 @@ async function handleStream(req: Request, res: Response) {
               modelName: model.name,
               status: "running",
               attempt,
-              repeatCount,
+              repeatCount: cellRepeatCount,
             });
             const messages =
               testCase.kind === "context-speed"
@@ -359,6 +361,9 @@ async function handleStream(req: Request, res: Response) {
               returnPartialOnAbort: true,
               onFirstToken: (ttftMs) => {
                 send(res, { type: "ttft", caseId: testCase.id, contextLength, modelId, ttftMs });
+              },
+              onMetrics: (metrics, stageMetrics) => {
+                send(res, { type: "metrics", caseId: testCase.id, contextLength, modelId, metrics, stageMetrics });
               },
               onDelta: (delta) => {
                 if (delta.thinking) {
@@ -412,7 +417,7 @@ async function handleStream(req: Request, res: Response) {
             answerText: last.answerText,
             rawContent: last.rawContent,
             metrics: averageMetrics(repeats),
-            repeatRuns: repeatCount > 1 ? repeats : undefined,
+            repeatRuns: cellRepeatCount > 1 ? repeats : undefined,
           };
           results.set(cellKeyOf(stepKey, modelId), finished);
           send(res, { type: "result", result: finished });

@@ -12,6 +12,7 @@ export interface ProcessMemorySample {
 }
 
 export interface MemorySampler {
+  snapshot: () => ProcessMemorySample;
   stop: () => Promise<ProcessMemorySample>;
 }
 
@@ -175,18 +176,26 @@ async function sampleDualMemory(rootPids: number[], readFootprint = true): Promi
  */
 export async function startProcessMemorySampler(baseUrl: string, isLocal: boolean): Promise<MemorySampler> {
   const empty: ProcessMemorySample = { processMemoryMb: null, processMemoryDeltaMb: null };
+  const noopSampler: MemorySampler = { snapshot: () => empty, stop: async () => empty };
   const port = isLocal ? parseLocalPort(baseUrl) : null;
-  if (!port) return { stop: async () => empty };
+  if (!port) return noopSampler;
   const pids = await findListenerPids(port);
-  if (!pids.length) return { stop: async () => empty };
+  if (!pids.length) return noopSampler;
 
   const base = await sampleDualMemory(pids);
   const source = base.footprintMb != null ? "footprint" : "rss";
   const baselineMb = source === "footprint" ? base.footprintMb : base.rssMb;
-  if (baselineMb == null) return { stop: async () => empty };
+  if (baselineMb == null) return noopSampler;
   let peakMb = baselineMb;
   let pending: Promise<void> | null = null;
   let stopPromise: Promise<ProcessMemorySample> | undefined;
+
+  const readSnapshot = (): ProcessMemorySample => ({
+    processMemoryMb: round1(peakMb),
+    processMemoryDeltaMb: round1(Math.max(0, peakMb - baselineMb)),
+    processMemoryBaselineMb: round1(baselineMb),
+    processMemorySource: source,
+  });
 
   const sample = async () => {
     const reading = await sampleDualMemory(pids, source === "footprint");
@@ -200,6 +209,7 @@ export async function startProcessMemorySampler(baseUrl: string, isLocal: boolea
   timer.unref?.();
 
   return {
+    snapshot: readSnapshot,
     stop: () => {
       if (!stopPromise) {
         clearInterval(timer);
@@ -207,12 +217,7 @@ export async function startProcessMemorySampler(baseUrl: string, isLocal: boolea
           // Include the last in-flight reading before finalizing the result.
           await pending;
           await sample().catch(() => {});
-          return {
-            processMemoryMb: round1(peakMb),
-            processMemoryDeltaMb: round1(Math.max(0, peakMb - baselineMb)),
-            processMemoryBaselineMb: round1(baselineMb),
-            processMemorySource: source,
-          };
+          return readSnapshot();
         })();
       }
       return stopPromise;

@@ -1,10 +1,11 @@
 import type { SpeedMetrics } from "@shared/types";
 import { Clock, Cpu, Gauge, Layers, MemoryStick, Zap } from "lucide-react";
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 
 interface Props {
   metrics?: SpeedMetrics;
   liveTtftMs?: number | null;
+  live?: boolean;
   isLocal?: boolean;
   compact?: boolean;
   hotTtft?: boolean;
@@ -44,6 +45,7 @@ function splitMemory(mb?: number | null, delta = false): {
 export function MetricsGrid({
   metrics,
   liveTtftMs,
+  live,
   isLocal,
   compact,
   hotTtft,
@@ -52,8 +54,12 @@ export function MetricsGrid({
 }: Props) {
   const estimated = metrics?.tokenCountSource === "estimated";
   const ttft = splitMs(metrics?.ttftMs ?? liveTtftMs);
-  const decode = splitSpeed(metrics?.decodeTokensPerSec, estimated, 1);
-  const prefill = splitSpeed(metrics?.prefillTokensPerSec, estimated, 0);
+  const decodeValue =
+    metrics && (!live || (metrics.completionTokens > 0 && (metrics.ttftMs == null || metrics.decodeMs >= 100)))
+      ? metrics.decodeTokensPerSec
+      : null;
+  const decode = splitSpeed(decodeValue, estimated, 1);
+  const prefill = splitSpeed(live ? null : metrics?.prefillTokensPerSec, estimated, 0);
   const total = splitMs(metrics?.totalMs);
   const memory = isLocal
     ? splitMemory(metrics?.processMemoryMb)
@@ -89,11 +95,11 @@ export function MetricsGrid({
         />
         <KpiTile
           icon={<Clock size={12} />}
-          label="总耗时"
+          label="耗时"
           num={total.num}
           unit={total.unit}
         />
-        <TokenTile metrics={metrics} />
+        <TokenTile metrics={metrics} live={live} />
         <KpiTile
           icon={<MemoryStick size={12} />}
           label="任务内存增量"
@@ -170,8 +176,9 @@ function KpiTile({
   );
 }
 
-function TokenTile({ metrics }: { metrics?: SpeedMetrics }) {
+function TokenTile({ metrics, live }: { metrics?: SpeedMetrics; live?: boolean }) {
   const prefix = metrics?.tokenCountSource === "estimated" ? "~" : "";
+  const showTokens = !!metrics && (!live || metrics.completionTokens > 0);
   return (
     <div className="flex min-w-0 flex-col rounded-xl border border-line/80 bg-surface/65 px-3 py-2.5 dark:border-white/[0.07] dark:bg-white/[0.025]">
       <span title="Token 输出｜思考" className="inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-fg-muted">
@@ -180,7 +187,7 @@ function TokenTile({ metrics }: { metrics?: SpeedMetrics }) {
         </span>
         <span className="truncate">Token 输出｜思考</span>
       </span>
-      {metrics ? (
+      {showTokens ? (
         <MetricValue valueKey={`${prefix}${metrics.answerTokens}｜${metrics.thinkingTokens}`}>
           <span>
             {prefix}
@@ -200,29 +207,36 @@ function MetricValue({ children, valueKey }: { children: ReactNode; valueKey: st
   const containerRef = useRef<HTMLDivElement>(null);
   const valueRef = useRef<HTMLDivElement>(null);
 
-  useLayoutEffect(() => {
+  const fit = useCallback(() => {
     const container = containerRef.current;
     const value = valueRef.current;
-    if (!container || !value) return;
-    let disposed = false;
-    const fit = () => {
-      if (disposed || !container.clientWidth) return;
-      let size = 19;
+    if (!container || !value || !container.clientWidth) return;
+    let size = 19;
+    value.style.fontSize = `${size}px`;
+    while (value.getBoundingClientRect().width > container.clientWidth && size > 10) {
+      size -= 0.5;
       value.style.fontSize = `${size}px`;
-      while (value.getBoundingClientRect().width > container.clientWidth && size > 10) {
-        size -= 0.5;
-        value.style.fontSize = `${size}px`;
-      }
-    };
+    }
+  }, []);
+
+  useLayoutEffect(() => {
     fit();
+  }, [valueKey, fit]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    let disposed = false;
     const observer = new ResizeObserver(fit);
     observer.observe(container);
-    void document.fonts.ready.then(fit);
+    void document.fonts.ready.then(() => {
+      if (!disposed) fit();
+    });
     return () => {
       disposed = true;
       observer.disconnect();
     };
-  }, [valueKey]);
+  }, [fit]);
 
   return (
     <div ref={containerRef} title={valueKey} className="mt-2 flex h-6 min-w-0 items-center overflow-hidden">

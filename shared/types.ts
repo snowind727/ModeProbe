@@ -252,6 +252,14 @@ export type RunStreamEvent =
       modelId: string;
       ttftMs: number;
     }
+  | {
+      type: "metrics";
+      caseId: string;
+      contextLength?: number;
+      modelId: string;
+      metrics: SpeedMetrics;
+      stageMetrics?: SpeedMetrics;
+    }
   | { type: "result"; result: CaseModelRunResult }
   | { type: "done"; runId: string; status: RunRecord["status"] }
   | { type: "fatal"; message: string };

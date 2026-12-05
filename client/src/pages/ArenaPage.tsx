@@ -10,8 +10,8 @@ import type {
   TestCase,
   VisualRenderMode,
 } from "@shared/types";
-import { Check, ChevronDown, Eye, FileText, Flame, Play, Plus, Search, Square, Upload, X } from "lucide-react";
-import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Box, Check, ChevronDown, Code2, Cpu, Eye, FileText, Flame, PenTool, Play, Plus, Search, Sparkles, Square, Upload, X, Zap } from "lucide-react";
+import { type ChangeEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { api, streamRun } from "../api/client";
 import { ContextSpeedBoard } from "../components/ContextSpeedBoard";
 import { EngineTag } from "../components/EngineTag";
@@ -45,7 +45,8 @@ function effortLabel(effort: string): string {
 
 interface CaseToneStyle {
   label: string;
-  tag: string;
+  icon: ReactNode;
+  iconBox: string;
   selected: string;
 }
 
@@ -53,35 +54,48 @@ function caseToneStyle(item: TestCase): CaseToneStyle {
   if (item.kind === "context-speed") {
     return {
       label: "测速",
-      tag: "bg-sky-500/[0.11] text-sky-700 dark:bg-cyan-400/15 dark:text-cyan-300",
-      selected: "border-sky-500/50 bg-sky-500/[0.09] font-medium text-sky-700 dark:border-cyan-400/50 dark:bg-cyan-400/[0.12] dark:text-cyan-50",
+      icon: <Zap size={14} />,
+      iconBox: "bg-sky-500/15 text-sky-600 dark:bg-cyan-400/15 dark:text-cyan-300",
+      selected: "border-sky-500/60 bg-sky-500/[0.07] ring-1 ring-sky-500/20 shadow-sm dark:border-cyan-400/55 dark:bg-cyan-400/[0.1] dark:ring-cyan-400/20",
     };
   }
   if (item.kind === "visual") {
     if (item.renderMode === "html") {
       return {
         label: "HTML",
-        tag: "bg-amber-500/[0.13] text-amber-700 dark:bg-amber-400/15 dark:text-amber-300",
-        selected: "border-amber-500/50 bg-amber-500/10 font-medium text-amber-700 dark:border-amber-400/45 dark:bg-amber-400/[0.12] dark:text-amber-50",
+        icon: <Code2 size={14} />,
+        iconBox: "bg-amber-500/15 text-amber-600 dark:bg-amber-400/15 dark:text-amber-300",
+        selected: "border-amber-500/60 bg-amber-500/[0.08] ring-1 ring-amber-500/20 shadow-sm dark:border-amber-400/50 dark:bg-amber-400/[0.1] dark:ring-amber-400/20",
       };
     }
     if (item.renderMode === "3d") {
       return {
         label: "3D",
-        tag: "bg-rose-500/10 text-rose-700 dark:bg-rose-400/15 dark:text-rose-300",
-        selected: "border-rose-500/45 bg-rose-500/[0.08] font-medium text-rose-700 dark:border-rose-400/45 dark:bg-rose-400/[0.13] dark:text-rose-50",
+        icon: <Box size={14} />,
+        iconBox: "bg-rose-500/15 text-rose-600 dark:bg-rose-400/15 dark:text-rose-300",
+        selected: "border-rose-500/55 bg-rose-500/[0.07] ring-1 ring-rose-500/20 shadow-sm dark:border-rose-400/50 dark:bg-rose-400/[0.1] dark:ring-rose-400/20",
+      };
+    }
+    if (item.renderMode === "svg") {
+      return {
+        label: "SVG",
+        icon: <PenTool size={14} />,
+        iconBox: "bg-violet-500/15 text-violet-600 dark:bg-violet-400/15 dark:text-violet-300",
+        selected: "border-violet-500/60 bg-violet-500/[0.07] ring-1 ring-violet-500/20 shadow-sm dark:border-violet-400/55 dark:bg-violet-400/[0.1] dark:ring-violet-400/20",
       };
     }
     return {
-      label: item.renderMode?.toUpperCase() || "画面",
-      tag: "bg-violet-500/[0.11] text-violet-700 dark:bg-violet-400/[0.16] dark:text-violet-300",
-      selected: "border-violet-500/50 bg-violet-500/[0.09] font-medium text-violet-700 dark:border-violet-400/50 dark:bg-violet-400/[0.14] dark:text-violet-50",
+      label: "画面",
+      icon: <Sparkles size={14} />,
+      iconBox: "bg-violet-500/15 text-violet-600 dark:bg-violet-400/15 dark:text-violet-300",
+      selected: "border-violet-500/60 bg-violet-500/[0.07] ring-1 ring-violet-500/20 shadow-sm dark:border-violet-400/55 dark:bg-violet-400/[0.1] dark:ring-violet-400/20",
     };
   }
   return {
     label: "文本",
-    tag: "bg-emerald-500/[0.12] text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300",
-    selected: "border-emerald-500/50 bg-emerald-500/[0.09] font-medium text-emerald-700 dark:border-emerald-400/45 dark:bg-emerald-400/[0.12] dark:text-emerald-50",
+    icon: <FileText size={14} />,
+    iconBox: "bg-emerald-500/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-300",
+    selected: "border-emerald-500/60 bg-emerald-500/[0.07] ring-1 ring-emerald-500/20 shadow-sm dark:border-emerald-400/50 dark:bg-emerald-400/[0.1] dark:ring-emerald-400/20",
   };
 }
 
@@ -180,6 +194,7 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
     attachmentNames?: string[];
     modelIds: string[];
     executionMode: "parallel" | "sequential" | "manual";
+    repeatCount: 1 | 3;
     targetsByModelId: Record<string, RunTarget>;
   } | null>(null);
   const [cells, setCells] = useState<CellView[]>([]);
@@ -285,13 +300,16 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
         attachmentNames: firstCase.attachmentNames,
         modelIds: replay.models.map((item) => item.id),
         executionMode: replay.request.executionMode,
+        repeatCount: firstCase.kind === "context-speed" ? replay.request.repeatCount : 1,
         targetsByModelId,
       });
     }
     setCells(replay.results);
     setExecutionMode(replay.request.executionMode);
     setWarmup(replay.request.warmup);
-    setRepeatCount(replay.request.repeatCount);
+    if (firstCase?.kind === "context-speed") {
+      setRepeatCount(replay.request.repeatCount);
+    }
     setLocals(Object.fromEntries(replay.models.map((item) => [item.id, item.isLocal])));
     setEngines(Object.fromEntries(replay.models.map((item) => [item.id, item.engine])));
     onReplayConsumed();
@@ -482,6 +500,7 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
     }
 
     const hasDocs = activeCase.kind === "context-speed" && contextSource === "document" && attachments.length > 0;
+    const effectiveRepeatCount: 1 | 3 = activeCase.kind === "context-speed" ? repeatCount : 1;
     const runLengths = activeCase.kind === "context-speed" && !hasDocs ? [...selectedLengths] : [];
     const runAttachments = hasDocs ? [...attachments] : undefined;
     const attachmentNames = hasDocs ? attachments.map((item) => item.name) : undefined;
@@ -517,6 +536,7 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
       attachmentNames,
       modelIds: keys,
       executionMode,
+      repeatCount: effectiveRepeatCount,
       targetsByModelId,
     });
     setCells(initial);
@@ -537,7 +557,7 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
           attachments: runAttachments,
           executionMode,
           warmup,
-          repeatCount,
+          repeatCount: effectiveRepeatCount,
         },
         controller.signal,
         (event) => {
@@ -583,13 +603,14 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
       if (nextEffort) label += ` · ${nextEffort}`;
     }
     const target: RunTarget = { ...originalTarget, reasoningEffort: nextEffort || undefined, label };
+    const effectiveRepeatCount: 1 | 3 = runMeta.kind === "context-speed" ? repeatCount : 1;
     setError("");
     setRunMeta((prev) => {
       if (!prev) return prev;
       const targetsByModelId = { ...prev.targetsByModelId };
       delete targetsByModelId[modelId];
       targetsByModelId[nextModelId] = target;
-      return { ...prev, modelIds: prev.modelIds.map((id) => id === modelId ? nextModelId : id), targetsByModelId };
+      return { ...prev, modelIds: prev.modelIds.map((id) => id === modelId ? nextModelId : id), repeatCount: effectiveRepeatCount, targetsByModelId };
     });
     if (nextModelId !== modelId) {
       setLocals((prev) => {
@@ -623,7 +644,7 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
           attachments: runMeta.attachments,
           executionMode: "manual",
           warmup,
-          repeatCount,
+          repeatCount: effectiveRepeatCount,
         },
         controller.signal,
         (event) => {
@@ -675,11 +696,10 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
 
   return (
     <div className="space-y-5">
-
-      <section className="rounded-2xl border border-line bg-panel shadow-card dark:bg-panel/80">
-        {/* 测试项行 */}
-        <div className="flex flex-wrap items-center gap-2 px-4 py-3.5">
-          <span className="w-14 shrink-0 text-xs text-fg-faint">测试项</span>
+      {/* 一体化评测控制台：紧凑自然宽图标卡 + 模型槽位 + 运行控制 */}
+      <section className="rounded-2xl border border-line bg-panel shadow-card dark:border-white/[0.08] dark:bg-panel/85">
+        {/* 第一行：紧凑任务图标卡（自然宽度、严格齐平）+ 查看题面 */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-t-2xl border-b border-line/80 bg-surface/35 px-4 py-3 dark:border-white/[0.06] dark:bg-white/[0.015]">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
             {displayCases.map((item) => {
               const selected = item.id === selectedCaseId;
@@ -688,190 +708,52 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
                 <button
                   key={item.id}
                   type="button"
+                  title={item.description || item.title}
                   onClick={() => selectCase(item)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm transition-colors ${
+                  className={`inline-flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-all duration-150 ${
                     selected
                       ? tone.selected
-                      : "border-line bg-surface/60 text-fg hover:border-fg-faint hover:text-fg-strong dark:border-white/[0.08] dark:bg-ink/70"
+                      : "border-line bg-panel hover:border-fg-faint/70 dark:border-white/[0.08] dark:bg-ink/70 dark:hover:border-white/20"
                   }`}
                 >
-                  <span>{item.title}</span>
-                  <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${tone.tag}`}>
-                    {tone.label}
+                  <span className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${tone.iconBox}`}>
+                    {tone.icon}
+                  </span>
+                  <span className="flex flex-col leading-none">
+                    <span className="whitespace-nowrap text-[13px] font-semibold text-fg-strong">
+                      {item.title}
+                    </span>
+                    <span className="mt-1 text-[10.5px] font-medium text-fg-muted">
+                      {tone.label}
+                    </span>
                   </span>
                 </button>
               );
             })}
-            {activeCase && (
-              <button
-                type="button"
-                onClick={() => setPreviewPrompt((v) => !v)}
-                className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-fg-muted transition-colors hover:bg-surface hover:text-fg-strong"
-              >
-                <Eye size={13} />
-                {previewPrompt ? "收起题面" : "查看题面"}
-              </button>
-            )}
           </div>
+          {activeCase && (
+            <button
+              type="button"
+              onClick={() => setPreviewPrompt((v) => !v)}
+              className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-xs font-medium text-fg-muted transition-colors hover:border-line hover:bg-panel hover:text-fg-strong dark:hover:border-white/[0.08]"
+            >
+              <Eye size={13} />
+              <span>{previewPrompt ? "收起题面" : "查看题面"}</span>
+            </button>
+          )}
         </div>
 
-        {/* 上下文来源切换：按长度 / 上传文档（仅 context-speed 显示） */}
-        {activeCase?.kind === "context-speed" && (
-          <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3 dark:border-white/[0.06]">
-            <span className="w-14 shrink-0 text-xs text-fg-faint">上下文</span>
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
-              <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs dark:border-white/[0.06] dark:bg-ink/80">
-                <button
-                  type="button"
-                  onClick={() => { setContextSource("length"); setError(""); }}
-                  className={`rounded-md px-2.5 py-1 transition-colors ${
-                    contextSource === "length"
-                      ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
-                      : "text-fg-muted hover:text-fg-strong"
-                  }`}
-                >
-                  按长度
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setContextSource("document"); setError(""); }}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors ${
-                    contextSource === "document"
-                      ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
-                      : "text-fg-muted hover:text-fg-strong"
-                  }`}
-                >
-                  <span>上传文档</span>
-                  {attachments.length > 0 && (
-                    <span className="rounded bg-accent/15 px-1 font-mono text-[10px] text-accent-text dark:text-cyan-200">
-                      {attachments.length}
-                    </span>
-                  )}
-                </button>
-              </div>
-
-              {contextSource === "length" ? (
-                <>
-                  <div ref={lengthMenuRef} className="relative">
-                    <button
-                      type="button"
-                      aria-haspopup="listbox"
-                      aria-expanded={lengthMenuOpen}
-                      onClick={() => setLengthMenuOpen((v) => !v)}
-                      className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface/70 py-1.5 pl-3 pr-2.5 font-mono text-xs font-medium text-fg-strong transition-colors hover:border-fg-faint focus:border-accent/60 dark:border-white/[0.08] dark:bg-ink/80"
-                    >
-                      <span>
-                        {selectedLengths.length <= 3
-                          ? selectedLengths
-                              .map((len) => CONTEXT_TIERS.find((t) => t.tokens === len)?.label ?? `${Math.round(len / 1024)}K`)
-                              .join(" / ")
-                          : `已选 ${selectedLengths.length} 档`}
-                      </span>
-                      <ChevronDown
-                        size={13}
-                        className={`text-fg-faint transition-transform ${lengthMenuOpen ? "rotate-180" : ""}`}
-                      />
-                    </button>
-                    {lengthMenuOpen && (
-                      <div className="absolute left-0 top-full z-30 mt-1.5 w-60 rounded-xl border border-line bg-popover p-2.5 shadow-popover">
-                        <div className="grid grid-cols-3 gap-1.5">
-                          {CONTEXT_TIERS.map((tier) => {
-                            const checked = selectedLengths.includes(tier.tokens);
-                            return (
-                              <button
-                                key={tier.tokens}
-                                type="button"
-                                onClick={() => toggleLength(tier.tokens)}
-                                className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 font-mono text-xs transition-colors ${
-                                  checked
-                                    ? "border-accent/60 bg-accent/12 font-medium text-accent-text dark:text-cyan-100"
-                                    : "border-line bg-surface/50 text-fg-muted hover:border-fg-faint hover:text-fg-strong dark:border-white/[0.06] dark:bg-ink/70"
-                                }`}
-                              >
-                                {checked && <Check size={11} strokeWidth={2.5} className="text-accent" />}
-                                <span>{tier.label}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <div className="mt-2.5 flex items-center justify-between border-t border-line pt-2 text-[11px] dark:border-white/[0.06]">
-                          <span className="text-fg-faint">可多选（已选 {selectedLengths.length} 档）</span>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedLengths([DEFAULT_CONTEXT_LENGTH])}
-                            className="text-accent-text hover:underline"
-                          >
-                            重置 2K
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                  <span className="text-[11px] text-fg-faint">
-                    可多选档位 · 自动生成对应长度上下文，输出 200～500 字总结分析
-                  </span>
-                </>
-              ) : (
-                <>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    accept="image/*,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.md,.csv,.json"
-                    className="hidden"
-                    onChange={(event) => void handleFileChange(event)}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
-                      attachments.length === 0
-                        ? "border-dashed border-accent/60 bg-accent/[0.05] text-accent-text hover:bg-accent/10"
-                        : "border-line bg-surface/70 text-fg hover:border-accent/50 hover:text-accent-text dark:border-white/[0.08] dark:bg-ink/80"
-                    }`}
-                  >
-                    <Upload size={12} />
-                    <span>{attachments.length === 0 ? "选择文档" : "继续添加"}</span>
-                  </button>
-
-                  {attachments.map((file, idx) => (
-                    <span
-                      key={`${file.name}-${file.size}-${idx}`}
-                      className="inline-flex max-w-[240px] items-center gap-1.5 rounded-lg border border-accent/35 bg-accent/10 py-1 pl-2.5 pr-1.5 text-xs text-accent-text dark:text-cyan-100"
-                    >
-                      <FileText size={12} className="shrink-0 text-accent" />
-                      <span className="truncate" title={file.name}>{file.name}</span>
-                      <span className="shrink-0 font-mono text-[10px] opacity-75">{fmtFileSize(file.size)}</span>
-                      <button
-                        type="button"
-                        aria-label="移除文档"
-                        onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                        className="rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
-                      >
-                        <X size={11} />
-                      </button>
-                    </span>
-                  ))}
-
-                  <span className="text-[11px] text-fg-faint">
-                    支持图片 / PDF / Word 等直接发给模型（不提取文字），输出 200～500 字总结分析
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-        )}
-
         {previewPrompt && activeCase && (
-          <div className="border-t border-line bg-surface/60 px-5 py-3.5 text-xs leading-6 text-fg dark:border-white/[0.06] dark:bg-ink/50">
+          <div className="border-b border-line/80 bg-surface/50 px-5 py-3.5 text-xs leading-6 text-fg dark:border-white/[0.06] dark:bg-ink/50">
             <div className="mb-1.5 flex items-center justify-between gap-2">
-              <span className="font-medium text-fg-muted">
+              <span className="font-semibold text-fg-strong">
                 {CASE_KIND_LABELS[activeCase.kind]} · {activeCase.title}
               </span>
               <button
                 type="button"
+                aria-label="收起题面"
                 onClick={() => setPreviewPrompt(false)}
-                className="rounded p-0.5 text-fg-faint hover:text-fg-strong"
+                className="rounded-md p-1 text-fg-faint transition-colors hover:bg-surface hover:text-fg-strong"
               >
                 <X size={13} />
               </button>
@@ -887,285 +769,432 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
           </div>
         )}
 
-        {/* 模型行 */}
-        <div ref={modelAreaRef} className="relative flex flex-wrap items-center gap-2 border-t border-line px-4 py-3.5 dark:border-white/[0.06]">
-          <span className="w-14 shrink-0 text-xs text-fg-faint">模型</span>
+        {/* 第二行：模型槽位 */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div ref={modelAreaRef} className="relative flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 pr-1 text-xs font-medium text-fg-muted">
+                <Cpu size={13} className="text-fg-faint" />
+                <span>模型</span>
+              </span>
 
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            {slots.map((slot) => {
-              const { provider, option } = findOption(slot.providerId, slot.modelId);
-              const efforts = option?.reasoningEnabled === false ? [] : option?.reasoningEfforts ?? [];
-              const effortOpen = effortMenuUid === slot.uid;
-              return (
-                <div
-                  key={slot.uid}
-                  className="relative inline-flex max-w-full items-center gap-1.5 rounded-xl border border-line bg-surface/70 py-1.5 pl-3 pr-1.5 text-sm transition-colors hover:border-fg-faint dark:border-white/[0.09] dark:bg-ink/90"
-                >
-                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${provider?.isLocal ? "bg-emerald-500 dark:bg-emerald-400" : "bg-accent"}`} />
-                  <button
-                    type="button"
-                    title="点击切换模型"
-                    onClick={() => {
-                      setEffortMenuUid(null);
-                      setModelPicker({ open: true, replaceUid: slot.uid });
-                    }}
-                    className="flex min-w-0 items-baseline gap-1.5 text-left"
+              {slots.map((slot) => {
+                const { provider, option } = findOption(slot.providerId, slot.modelId);
+                const efforts = option?.reasoningEnabled === false ? [] : option?.reasoningEfforts ?? [];
+                const effortOpen = effortMenuUid === slot.uid;
+                return (
+                  <div
+                    key={slot.uid}
+                    className="relative inline-flex max-w-full items-center gap-1.5 rounded-xl border border-line bg-surface/75 py-1.5 pl-3 pr-1.5 text-sm transition-colors hover:border-fg-faint dark:border-white/[0.09] dark:bg-ink/90"
                   >
-                    <span className="shrink-0 text-xs text-fg-faint">{provider?.name ?? slot.providerId}</span>
-                    <span className="max-w-[260px] truncate font-medium text-fg-strong">{option?.name ?? slot.modelId}</span>
-                  </button>
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${provider?.isLocal ? "bg-emerald-500 dark:bg-emerald-400" : "bg-accent"}`} />
+                    <button
+                      type="button"
+                      title="点击切换模型"
+                      onClick={() => {
+                        setEffortMenuUid(null);
+                        setModelPicker({ open: true, replaceUid: slot.uid });
+                      }}
+                      className="flex min-w-0 items-baseline gap-1.5 text-left"
+                    >
+                      <span className="shrink-0 text-xs text-fg-faint">{provider?.name ?? slot.providerId}</span>
+                      <span className="max-w-[260px] truncate font-medium text-fg-strong">{option?.name ?? slot.modelId}</span>
+                    </button>
 
-                  {efforts.length > 0 && (
-                    <div className="relative ml-0.5">
-                      <button
-                        type="button"
-                        title="思考档位"
-                        onClick={() => {
-                          setModelPicker({ open: false });
-                          setEffortMenuUid((prev) => (prev === slot.uid ? null : slot.uid));
-                        }}
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition-colors ${
-                          slot.effort && slot.effort !== "off"
-                            ? "bg-accent/12 text-accent-text hover:bg-accent/20"
-                            : "bg-panel text-fg-muted hover:text-fg-strong dark:bg-white/[0.06] dark:hover:bg-white/[0.1]"
-                        }`}
-                      >
-                        <span>{effortLabel(slot.effort)}</span>
-                        <ChevronDown size={11} />
-                      </button>
-                      {effortOpen && (
-                        <div className="absolute right-0 top-full z-30 mt-2 w-32 rounded-xl border border-line bg-popover p-1 shadow-popover">
-                          {[{ level: "", label: "默认" }, ...efforts.map((item) => ({ level: item.level, label: effortLabel(item.level) }))].map((opt) => (
-                            <button
-                              key={opt.level || "default"}
-                              type="button"
-                              onClick={() => {
-                                setSlots((prev) => prev.map((item) => (item.uid === slot.uid ? { ...item, effort: opt.level } : item)));
-                                setEffortMenuUid(null);
-                              }}
-                              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
-                                slot.effort === opt.level
-                                  ? "bg-accent/10 font-medium text-accent-text dark:bg-white/[0.08] dark:text-white"
-                                  : "text-fg hover:bg-surface dark:hover:bg-white/[0.05]"
-                              }`}
-                            >
-                              <span>{opt.label}</span>
-                              {slot.effort === opt.level && <Check size={12} className="text-accent" />}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                    {efforts.length > 0 && (
+                      <div className="relative ml-0.5">
+                        <button
+                          type="button"
+                          title="思考档位"
+                          onClick={() => {
+                            setModelPicker({ open: false });
+                            setEffortMenuUid((prev) => (prev === slot.uid ? null : slot.uid));
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition-colors ${
+                            slot.effort && slot.effort !== "off"
+                              ? "bg-accent/12 text-accent-text hover:bg-accent/20"
+                              : "bg-panel text-fg-muted hover:text-fg-strong dark:bg-white/[0.06] dark:hover:bg-white/[0.1]"
+                          }`}
+                        >
+                          <span>{effortLabel(slot.effort)}</span>
+                          <ChevronDown size={11} />
+                        </button>
+                        {effortOpen && (
+                          <div className="absolute right-0 top-full z-30 mt-2 w-32 rounded-xl border border-line bg-popover p-1 shadow-popover">
+                            {[{ level: "", label: "默认" }, ...efforts.map((item) => ({ level: item.level, label: effortLabel(item.level) }))].map((opt) => (
+                              <button
+                                key={opt.level || "default"}
+                                type="button"
+                                onClick={() => {
+                                  setSlots((prev) => prev.map((item) => (item.uid === slot.uid ? { ...item, effort: opt.level } : item)));
+                                  setEffortMenuUid(null);
+                                }}
+                                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
+                                  slot.effort === opt.level
+                                    ? "bg-accent/10 font-medium text-accent-text dark:bg-white/[0.08] dark:text-white"
+                                    : "text-fg hover:bg-surface dark:hover:bg-white/[0.05]"
+                                }`}
+                              >
+                                <span>{opt.label}</span>
+                                {slot.effort === opt.level && <Check size={12} className="text-accent" />}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
-                  <button
-                    type="button"
-                    aria-label="移除模型"
-                    onClick={() => setSlots((prev) => prev.filter((item) => item.uid !== slot.uid))}
-                    className="ml-0.5 rounded-md p-1 text-fg-faint transition-colors hover:bg-surface hover:text-fg-strong dark:hover:bg-white/[0.06]"
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-              );
-            })}
+                    <button
+                      type="button"
+                      aria-label="移除模型"
+                      onClick={() => setSlots((prev) => prev.filter((item) => item.uid !== slot.uid))}
+                      className="ml-0.5 rounded-md p-1 text-fg-faint transition-colors hover:bg-surface hover:text-fg-strong dark:hover:bg-white/[0.06]"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                );
+              })}
 
-            {models.length === 0 ? (
-              <button
-                type="button"
-                onClick={onOpenModels}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-line px-3.5 py-1.5 text-xs text-fg-muted transition-colors hover:border-accent/50 hover:text-accent-text"
-              >
-                <Plus size={13} /> 去配置模型提供商
-              </button>
-            ) : slots.length < 4 ? (
-              <div className="relative flex items-center gap-3">
+              {models.length === 0 ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    setEffortMenuUid(null);
-                    setModelPicker((prev) => (prev.open && !prev.replaceUid ? { open: false } : { open: true }));
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-line px-3 py-1.5 text-xs text-fg-muted transition-colors hover:border-accent/50 hover:bg-accent/[0.05] hover:text-accent-text"
+                  onClick={onOpenModels}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-line px-3.5 py-1.5 text-xs text-fg-muted transition-colors hover:border-accent/50 hover:text-accent-text"
                 >
-                  <Plus size={13} />
-                  {slots.length === 0 ? "选择模型" : "添加对比"}
+                  <Plus size={13} /> 去配置模型提供商
                 </button>
-                {slots.length === 0 && <span className="text-xs text-fg-faint">最多 4 个</span>}
-              </div>
-            ) : null}
-          </div>
-
-          {modelPicker.open && (
-            <div className="absolute left-4 top-full z-30 mt-1.5 w-[340px] max-w-[calc(100%-2rem)] rounded-xl border border-line bg-popover p-2 shadow-popover sm:left-16">
-              {totalAvailableModels > 6 && (
-                <div className="relative mb-2">
-                  <Search size={13} className="pointer-events-none absolute left-2.5 top-2 text-fg-faint" />
-                  <input
-                    autoFocus
-                    value={modelQuery}
-                    onChange={(event) => setModelQuery(event.target.value)}
-                    placeholder="搜索模型或提供商"
-                    className="w-full rounded-lg border border-line bg-surface/60 py-1.5 pl-8 pr-2.5 text-xs text-fg-strong outline-none focus:border-accent/60 dark:bg-ink"
-                  />
+              ) : slots.length < 4 ? (
+                <div className="relative flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEffortMenuUid(null);
+                      setModelPicker((prev) => (prev.open && !prev.replaceUid ? { open: false } : { open: true }));
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-line px-3.5 py-1.5 text-xs font-medium text-fg-muted transition-colors hover:border-accent/50 hover:bg-accent/[0.05] hover:text-accent-text"
+                  >
+                    <Plus size={13} />
+                    {slots.length === 0 ? "选择模型" : "添加对比"}
+                  </button>
+                  {slots.length === 0 && <span className="text-xs text-fg-faint">最多 4 个</span>}
                 </div>
-              )}
-              <div className="max-h-72 space-y-2 overflow-auto">
-                {filteredProviders.map(({ provider, list }) => (
-                  <div key={provider.id}>
-                    <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-fg-faint">
-                      <span className={`h-1.5 w-1.5 rounded-full ${provider.isLocal ? "bg-emerald-500 dark:bg-emerald-400" : "bg-accent"}`} />
-                      <span>{provider.name}</span>
+              ) : null}
+
+              {modelPicker.open && (
+                <div className="absolute left-0 top-full z-30 mt-2 w-[340px] max-w-[calc(100vw-3rem)] rounded-xl border border-line bg-popover p-2 shadow-popover">
+                  {totalAvailableModels > 6 && (
+                    <div className="relative mb-2">
+                      <Search size={13} className="pointer-events-none absolute left-2.5 top-2 text-fg-faint" />
+                      <input
+                        autoFocus
+                        value={modelQuery}
+                        onChange={(event) => setModelQuery(event.target.value)}
+                        placeholder="搜索模型或提供商"
+                        className="w-full rounded-lg border border-line bg-surface/60 py-1.5 pl-8 pr-2.5 text-xs text-fg-strong outline-none focus:border-accent/60 dark:bg-ink"
+                      />
                     </div>
-                    <div className="space-y-0.5">
-                      {list.map((item) => {
-                        const already = slots.some((s) => s.providerId === provider.id && s.modelId === item.id);
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => pickModel(provider.id, item)}
-                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg transition-colors hover:bg-surface dark:hover:bg-white/[0.06]"
-                          >
-                            <span className="flex min-w-0 items-center gap-1.5">
-                              <span className="truncate font-mono">{item.name}</span>
-                              <EngineTag engine={item.engine} />
-                            </span>
-                            {already && <span className="shrink-0 text-[10px] text-fg-faint">已选</span>}
+                  )}
+                  <div className="max-h-72 space-y-2 overflow-auto">
+                    {filteredProviders.map(({ provider, list }) => (
+                      <div key={provider.id}>
+                        <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-fg-faint">
+                          <span className={`h-1.5 w-1.5 rounded-full ${provider.isLocal ? "bg-emerald-500 dark:bg-emerald-400" : "bg-accent"}`} />
+                          <span>{provider.name}</span>
+                        </div>
+                        <div className="space-y-0.5">
+                          {list.map((item) => {
+                            const already = slots.some((s) => s.providerId === provider.id && s.modelId === item.id);
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => pickModel(provider.id, item)}
+                                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg transition-colors hover:bg-surface dark:hover:bg-white/[0.06]"
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  <span className="truncate font-mono">{item.name}</span>
+                                  <EngineTag engine={item.engine} />
+                                </span>
+                                {already && <span className="shrink-0 text-[10px] text-fg-faint">已选</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                    {filteredProviders.length === 0 && (
+                      <div className="px-3 py-6 text-center text-xs text-fg-faint">
+                        {totalAvailableModels === 0 ? (
+                          <button type="button" onClick={onOpenModels} className="text-accent-text hover:underline">
+                            还没有可用模型，去模型配置获取列表
                           </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-                {filteredProviders.length === 0 && (
-                  <div className="px-3 py-6 text-center text-xs text-fg-faint">
-                    {totalAvailableModels === 0 ? (
-                      <button type="button" onClick={onOpenModels} className="text-accent-text hover:underline">
-                        还没有可用模型，去模型配置获取列表
-                      </button>
-                    ) : (
-                      "没有匹配的模型"
+                        ) : (
+                          "没有匹配的模型"
+                        )}
+                      </div>
                     )}
                   </div>
-                )}
-              </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 文档上传扩展条（仅 context-speed + 上传文档模式显示） */}
+          {activeCase?.kind === "context-speed" && contextSource === "document" && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-line/80 bg-surface/30 px-4 py-2.5 dark:border-white/[0.06] dark:bg-white/[0.015]">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/*,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.md,.csv,.json"
+                className="hidden"
+                onChange={(event) => void handleFileChange(event)}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                  attachments.length === 0
+                    ? "border-dashed border-accent/60 bg-accent/[0.05] text-accent-text hover:bg-accent/10"
+                    : "border-line bg-panel text-fg hover:border-accent/50 hover:text-accent-text dark:border-white/[0.08] dark:bg-ink/80"
+                }`}
+              >
+                <Upload size={12} />
+                <span>{attachments.length === 0 ? "选择文档" : "继续添加"}</span>
+              </button>
+
+              {attachments.map((file, idx) => (
+                <span
+                  key={`${file.name}-${file.size}-${idx}`}
+                  className="inline-flex max-w-[240px] items-center gap-1.5 rounded-lg border border-accent/35 bg-accent/10 py-1 pl-2.5 pr-1.5 text-xs text-accent-text dark:text-cyan-100"
+                >
+                  <FileText size={12} className="shrink-0 text-accent" />
+                  <span className="truncate" title={file.name}>{file.name}</span>
+                  <span className="shrink-0 font-mono text-[10px] opacity-75">{fmtFileSize(file.size)}</span>
+                  <button
+                    type="button"
+                    aria-label="移除文档"
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    className="rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+
+              <span className="text-[11px] text-fg-faint">
+                支持图片 / PDF / Word 等直接发给模型（不提取文字），输出 200～500 字总结分析
+              </span>
             </div>
           )}
-        </div>
 
-        {/* 运行控制行 */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-2.5 dark:border-white/[0.06]">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={warmup}
-              title="正式计时前先预热一次，剔除冷启动影响"
-              onClick={() => setWarmup((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 transition-colors ${
-                warmup
-                  ? "border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100/70 dark:border-amber-400/20 dark:bg-amber-400/[0.08] dark:text-amber-200/80 dark:hover:bg-amber-400/[0.12]"
-                  : "border-line bg-surface/70 text-fg-muted hover:border-fg-faint hover:text-fg-strong dark:border-white/[0.06] dark:bg-ink/80"
-              }`}
-            >
-              <Flame size={12} className={warmup ? "text-amber-500 dark:text-amber-300/80" : "text-fg-faint"} />
-              <span>预热</span>
-            </button>
+          {/* 运行设置与主操作按钮 */}
+          <div className={`flex flex-wrap items-center justify-between gap-3 border-t border-line/80 bg-surface/45 px-4 py-3 dark:border-white/[0.06] dark:bg-white/[0.02] ${running ? "" : "rounded-b-2xl"}`}>
+            <div className="relative flex min-w-0 flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={warmup}
+                title="正式计时前先预热一次，剔除冷启动影响"
+                onClick={() => setWarmup((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 transition-colors ${
+                  warmup
+                    ? "border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100/70 dark:border-amber-400/20 dark:bg-amber-400/[0.08] dark:text-amber-200/80 dark:hover:bg-amber-400/[0.12]"
+                    : "border-line bg-panel text-fg-muted hover:border-fg-faint hover:text-fg-strong dark:border-white/[0.06] dark:bg-ink/80"
+                }`}
+              >
+                <Flame size={12} className={warmup ? "text-amber-500 dark:text-amber-300/80" : "text-fg-faint"} />
+                <span>预热</span>
+              </button>
 
-            <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 dark:border-white/[0.06] dark:bg-ink/80">
-              <button
-                type="button"
-                title="依次运行，避免多个本地模型互抢显存"
-                onClick={() => { setModeTouched(true); setExecutionMode("sequential"); }}
-                className={`rounded-md px-2.5 py-1 transition-colors ${
-                  executionMode === "sequential"
-                    ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
-                    : "text-fg-muted hover:text-fg-strong"
-                }`}
-              >
-                串行
-              </button>
-              <button
-                type="button"
-                title="开始评测后在各模型卡片上逐个点击「运行」，方便手动管理本地显存"
-                onClick={() => { setModeTouched(true); setExecutionMode("manual"); }}
-                className={`rounded-md px-2.5 py-1 transition-colors ${
-                  executionMode === "manual"
-                    ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
-                    : "text-fg-muted hover:text-fg-strong"
-                }`}
-              >
-                手动
-              </button>
-              <button
-                type="button"
-                title="同时发送请求，适合对比响应速度"
-                onClick={() => { setModeTouched(true); setExecutionMode("parallel"); }}
-                className={`rounded-md px-2.5 py-1 transition-colors ${
-                  executionMode === "parallel"
-                    ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
-                    : "text-fg-muted hover:text-fg-strong"
-                }`}
-              >
-                并发
-              </button>
+              <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 dark:border-white/[0.06] dark:bg-ink/80">
+                <button
+                  type="button"
+                  title="依次运行，避免多个本地模型互抢显存"
+                  onClick={() => { setModeTouched(true); setExecutionMode("sequential"); }}
+                  className={`rounded-md px-2.5 py-1 transition-colors ${
+                    executionMode === "sequential"
+                      ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                      : "text-fg-muted hover:text-fg-strong"
+                  }`}
+                >
+                  串行
+                </button>
+                <button
+                  type="button"
+                  title="开始评测后在各模型卡片上逐个点击「运行」，方便手动管理本地显存"
+                  onClick={() => { setModeTouched(true); setExecutionMode("manual"); }}
+                  className={`rounded-md px-2.5 py-1 transition-colors ${
+                    executionMode === "manual"
+                      ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                      : "text-fg-muted hover:text-fg-strong"
+                  }`}
+                >
+                  手动
+                </button>
+                <button
+                  type="button"
+                  title="同时发送请求，适合对比响应速度"
+                  onClick={() => { setModeTouched(true); setExecutionMode("parallel"); }}
+                  className={`rounded-md px-2.5 py-1 transition-colors ${
+                    executionMode === "parallel"
+                      ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                      : "text-fg-muted hover:text-fg-strong"
+                  }`}
+                >
+                  并发
+                </button>
+              </div>
+
+              {activeCase?.kind === "context-speed" && (
+                <>
+                  <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 dark:border-white/[0.06] dark:bg-ink/80">
+                    <button
+                      type="button"
+                      onClick={() => setRepeatCount(1)}
+                      className={`rounded-md px-2.5 py-1 transition-colors ${
+                        repeatCount === 1
+                          ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                          : "text-fg-muted hover:text-fg-strong"
+                      }`}
+                    >
+                      1 次
+                    </button>
+                    <button
+                      type="button"
+                      title="连跑 3 次取速度均值"
+                      onClick={() => setRepeatCount(3)}
+                      className={`rounded-md px-2.5 py-1 transition-colors ${
+                        repeatCount === 3
+                          ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                          : "text-fg-muted hover:text-fg-strong"
+                      }`}
+                    >
+                      3 次均值
+                    </button>
+                  </div>
+
+                  <div className="inline-flex max-w-full flex-wrap items-center gap-2">
+                    <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs dark:border-white/[0.06] dark:bg-ink/80">
+                      <button
+                        type="button"
+                        onClick={() => { setContextSource("length"); setError(""); }}
+                        className={`rounded-md px-2.5 py-1 transition-colors ${
+                          contextSource === "length"
+                            ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                            : "text-fg-muted hover:text-fg-strong"
+                        }`}
+                      >
+                        按长度
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setContextSource("document"); setError(""); }}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors ${
+                          contextSource === "document"
+                            ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
+                            : "text-fg-muted hover:text-fg-strong"
+                        }`}
+                      >
+                        <span>上传文档</span>
+                        {attachments.length > 0 && (
+                          <span className="rounded bg-accent/15 px-1 font-mono text-[10px] text-accent-text dark:text-cyan-200">
+                            {attachments.length}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+
+                    {contextSource === "length" && (
+                      <div ref={lengthMenuRef} className="sm:relative">
+                        <button
+                          type="button"
+                          aria-haspopup="listbox"
+                          aria-expanded={lengthMenuOpen}
+                          title="可多选档位 · 自动生成对应长度上下文，输出 200～500 字总结分析"
+                          onClick={() => setLengthMenuOpen((v) => !v)}
+                          className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface/75 py-1.5 pl-3 pr-2.5 font-mono text-xs font-medium text-fg-strong transition-colors hover:border-fg-faint focus:border-accent/60 dark:border-white/[0.08] dark:bg-ink/80"
+                        >
+                          <span>
+                            {selectedLengths.length <= 3
+                              ? selectedLengths
+                                  .map((len) => CONTEXT_TIERS.find((t) => t.tokens === len)?.label ?? `${Math.round(len / 1024)}K`)
+                                  .join(" / ")
+                              : `已选 ${selectedLengths.length} 档`}
+                          </span>
+                          <ChevronDown
+                            size={13}
+                            className={`text-fg-faint transition-transform ${lengthMenuOpen ? "rotate-180" : ""}`}
+                          />
+                        </button>
+                        {lengthMenuOpen && (
+                          <div className="absolute left-0 top-full z-30 mt-2 w-64 max-w-full rounded-xl border border-line bg-popover p-2.5 shadow-popover sm:left-auto sm:right-0 sm:max-w-none">
+                            <div className="grid grid-cols-3 gap-1.5">
+                              {CONTEXT_TIERS.map((tier) => {
+                                const checked = selectedLengths.includes(tier.tokens);
+                                return (
+                                  <button
+                                    key={tier.tokens}
+                                    type="button"
+                                    onClick={() => toggleLength(tier.tokens)}
+                                    className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 font-mono text-xs transition-colors ${
+                                      checked
+                                        ? "border-accent/60 bg-accent/12 font-medium text-accent-text dark:text-cyan-100"
+                                        : "border-line bg-surface/50 text-fg-muted hover:border-fg-faint hover:text-fg-strong dark:border-white/[0.06] dark:bg-ink/70"
+                                    }`}
+                                  >
+                                    {checked && <Check size={11} strokeWidth={2.5} className="text-accent" />}
+                                    <span>{tier.label}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <div className="mt-2.5 flex items-center justify-between border-t border-line pt-2 text-[11px] dark:border-white/[0.06]">
+                              <span className="text-fg-faint">可多选（已选 {selectedLengths.length} 档）</span>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedLengths([DEFAULT_CONTEXT_LENGTH])}
+                                className="text-accent-text hover:underline"
+                              >
+                                重置 2K
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
 
-            <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 dark:border-white/[0.06] dark:bg-ink/80">
-              <button
-                type="button"
-                onClick={() => setRepeatCount(1)}
-                className={`rounded-md px-2.5 py-1 transition-colors ${
-                  repeatCount === 1
-                    ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
-                    : "text-fg-muted hover:text-fg-strong"
-                }`}
-              >
-                1 次
-              </button>
-              <button
-                type="button"
-                title="连跑 3 次取速度均值"
-                onClick={() => setRepeatCount(3)}
-                className={`rounded-md px-2.5 py-1 transition-colors ${
-                  repeatCount === 3
-                    ? "bg-panel font-medium text-fg-strong shadow-sm dark:bg-white/10 dark:text-white dark:shadow-none"
-                    : "text-fg-muted hover:text-fg-strong"
-                }`}
-              >
-                3 次均值
-              </button>
+            <div className="flex items-center gap-3">
+              {error && <span className="text-xs text-rose-600 dark:text-rose-300">{error}</span>}
+              {running ? (
+                <button
+                  type="button"
+                  onClick={stop}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 px-4 py-2 text-[13px] font-medium text-white shadow-sm transition-colors hover:bg-rose-400"
+                >
+                  <Square size={12} /> 停止
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={start}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-[13px] font-semibold text-accent-fg shadow-sm transition-colors hover:bg-accent-hover"
+                >
+                  <Play size={13} /> 开始评测
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            {error && <span className="text-xs text-rose-600 dark:text-rose-300">{error}</span>}
-            {running ? (
-              <button
-                type="button"
-                onClick={stop}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-rose-400"
-              >
-                <Square size={12} /> 停止
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={start}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg transition-colors hover:bg-accent-hover"
-              >
-                <Play size={12} /> 开始评测
-              </button>
-            )}
-          </div>
-        </div>
-
-        {running && (
-          <div className="h-0.5 overflow-hidden rounded-b-2xl bg-surface dark:bg-white/[0.04]">
-            <div className="h-full bg-accent transition-all duration-300" style={{ width: `${Math.max(progress, 4)}%` }} />
-          </div>
-        )}
+          {running && (
+            <div className="h-0.5 overflow-hidden rounded-b-2xl bg-surface dark:bg-white/[0.04]">
+              <div className="h-full bg-accent transition-all duration-300" style={{ width: `${Math.max(progress, 4)}%` }} />
+            </div>
+          )}
       </section>
 
       {!runMeta || viewCells.length === 0 ? (
@@ -1179,7 +1208,7 @@ export function ArenaPage({ models, cases, focusCaseId, replay, onFocusConsumed,
             <span className="shrink-0 text-[11px] tabular-nums text-fg-faint">
               {runMeta.executionMode === "manual" ? "手动" : runMeta.executionMode === "sequential" ? "串行" : "并发"}
               {warmup ? " · 预热" : ""}
-              {repeatCount === 3 ? " · 3 次均值" : ""}
+              {runMeta.kind === "context-speed" && runMeta.repeatCount === 3 ? " · 3 次均值" : ""}
             </span>
           </div>
 

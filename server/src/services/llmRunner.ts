@@ -28,6 +28,7 @@ export interface RunChatOptions {
   returnPartialOnAbort?: boolean;
   onFirstToken?: (ttftMs: number) => void;
   onDelta?: (delta: { thinking?: string; answer?: string }) => void;
+  onMetrics?: (metrics: SpeedMetrics, stageMetrics?: SpeedMetrics) => void;
 }
 
 interface UsageInfo {
@@ -41,12 +42,41 @@ const CLOSE_TAG = "</think>";
 
 export function estimateTokens(text: string): number {
   if (!text) return 0;
-  const cjk = text.match(/[\u3400-\u9fff]/g);
-  let count = cjk?.length ?? 0;
-  const rest = text.replace(/[\u3400-\u9fff]/g, " ");
-  const parts = rest.match(/[A-Za-z0-9]+|[^\s]/g);
-  count += parts?.length ?? 0;
-  return count;
+  return text.match(/[\u3400-\u9fff]|[A-Za-z0-9]+|[^\s]/g)?.length ?? 0;
+}
+
+/** 贴近现代 BPE（Qwen / Llama / GPT 等）的文本 token 估算，用于流式批推或无 usage 兜底。 */
+export function estimateBpeTokens(text: string): number {
+  if (!text) return 0;
+  const parts = text.match(/[\u3400-\u9fff]+|[0-9]+|[A-Za-z]+|\n+|[^\s\u3400-\u9fffA-Za-z0-9]+/g);
+  if (!parts) return 0;
+  let total = 0;
+  for (const part of parts) {
+    const code = part.charCodeAt(0);
+    if (code >= 0x3400 && code <= 0x9fff) {
+      total += Math.max(1, Math.round(part.length * 0.78));
+    } else if (code >= 48 && code <= 57) {
+      total += Math.max(1, Math.round(part.length * 0.85));
+    } else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+      total += part.length <= 8 ? 1 : Math.ceil(part.length / 5);
+    } else {
+      total += Math.ceil(part.length / 2);
+    }
+  }
+  return total;
+}
+
+/**
+ * 结合 SSE chunk 计数与 BPE 估算：
+ * - 单 token 逐块推送的引擎（llama.cpp / MLX / Splash / vLLM / Ollama）优先采用 chunk 数；
+ * - 若单块包含多个 token（云端批推 / 推测解码）或异常逐字符拆分，自动回退到 BPE 估算。
+ */
+export function resolveStreamTokens(text: string, chunks: number, bpeEstimate = estimateBpeTokens(text)): number {
+  if (!text) return 0;
+  if (chunks <= 0) return bpeEstimate;
+  if (bpeEstimate > Math.max(chunks * 1.35, chunks + 3)) return bpeEstimate;
+  if (chunks >= 16 && bpeEstimate > 0 && chunks > bpeEstimate * 2.2) return bpeEstimate;
+  return chunks;
 }
 
 function finite1(value: number): number {
@@ -152,27 +182,29 @@ export function buildMetrics(input: {
   estimatedPromptTokens: number;
   thinkingText: string;
   answerText: string;
+  estimatedThinkingTokens?: number;
+  estimatedAnswerTokens?: number;
   usage: UsageInfo | null;
   processMemoryMb: number | null;
   processMemoryDeltaMb: number | null;
   processMemoryBaselineMb?: number | null;
   processMemorySource?: SpeedMetrics["processMemorySource"];
+  live?: boolean;
 }): SpeedMetrics {
-  const estThinking = estimateTokens(input.thinkingText);
-  const estAnswer = estimateTokens(input.answerText);
+  const estThinking = input.estimatedThinkingTokens ?? estimateTokens(input.thinkingText);
+  const estAnswer = input.estimatedAnswerTokens ?? estimateTokens(input.answerText);
   let tokenCountSource: SpeedMetrics["tokenCountSource"] = "estimated";
   let completionTokens = 0;
   let thinkingTokens = 0;
   let answerTokens = 0;
-  let promptTokens: number | null = null;
+  const promptTokens: number | null =
+    typeof input.usage?.prompt_tokens === "number" && Number.isFinite(input.usage.prompt_tokens)
+      ? Math.round(input.usage.prompt_tokens)
+      : null;
 
   if (typeof input.usage?.completion_tokens === "number" && Number.isFinite(input.usage.completion_tokens)) {
     tokenCountSource = "usage";
     completionTokens = Math.max(0, Math.round(input.usage.completion_tokens));
-    promptTokens =
-      typeof input.usage.prompt_tokens === "number" && Number.isFinite(input.usage.prompt_tokens)
-        ? Math.round(input.usage.prompt_tokens)
-        : null;
     if (typeof input.usage.reasoning_tokens === "number" && Number.isFinite(input.usage.reasoning_tokens)) {
       thinkingTokens = Math.min(completionTokens, Math.max(0, Math.round(input.usage.reasoning_tokens)));
       answerTokens = Math.max(0, completionTokens - thinkingTokens);
@@ -198,12 +230,17 @@ export function buildMetrics(input: {
 
   const totalMs = Math.max(0, Math.round(input.tEnd - input.tStart));
   const ttftMs = input.tFirst == null ? null : Math.max(0, Math.round(input.tFirst - input.tStart));
-  const decodeMs = input.tFirst == null ? totalMs : Math.max(Math.round(input.tEnd - input.tFirst), 1);
+  const decodeMs =
+    input.tFirst == null
+      ? input.live && completionTokens === 0
+        ? 0
+        : totalMs
+      : Math.max(Math.round(input.tEnd - input.tFirst), 1);
   const thinkingMs =
     input.tThinkStart == null ? null : Math.max(0, Math.round((input.tThinkEnd ?? input.tEnd) - input.tThinkStart));
-  const effectivePromptTokens = promptTokens ?? input.estimatedPromptTokens;
+  const effectivePromptTokens = input.live ? promptTokens ?? 0 : promptTokens ?? input.estimatedPromptTokens;
   const prefillTokensPerSec =
-    ttftMs != null && ttftMs > 0 && effectivePromptTokens > 0
+    !input.live && ttftMs != null && ttftMs > 0 && effectivePromptTokens > 0
       ? finite1(effectivePromptTokens / Math.max(ttftMs / 1000, 0.001))
       : null;
   const decodeTokensPerSec = computeDecodeTokensPerSec(completionTokens, decodeMs, totalMs, input.tFirst != null);
@@ -290,6 +327,8 @@ interface Accum {
   thinkingText: string;
   answerText: string;
   rawContent: string;
+  thinkingChunks: number;
+  answerChunks: number;
   tStart: number;
   tFirst: number | null;
   tThinkStart: number | null;
@@ -303,6 +342,8 @@ function createAccum(tStart: number): Accum {
     thinkingText: "",
     answerText: "",
     rawContent: "",
+    thinkingChunks: 0,
+    answerChunks: 0,
     tStart,
     tFirst: null,
     tThinkStart: null,
@@ -329,6 +370,7 @@ function absorbDelta(acc: Accum, delta: Record<string, unknown> | undefined, now
   const reasoning = delta.reasoning_content ?? delta.reasoning;
   if (typeof reasoning === "string" && reasoning) {
     noteThinking(acc, now, reasoning);
+    acc.thinkingChunks += 1;
     acc.rawContent += reasoning;
     thinking += reasoning;
   }
@@ -336,12 +378,14 @@ function absorbDelta(acc: Accum, delta: Record<string, unknown> | undefined, now
     const piece = acc.splitter.push(delta.content);
     if (piece.thinking) {
       noteThinking(acc, now, piece.thinking);
+      acc.thinkingChunks += 1;
       thinking += piece.thinking;
     }
     if (piece.answer) {
       noteFirst(acc, now);
       if (acc.tThinkStart != null && acc.tThinkEnd == null) acc.tThinkEnd = now;
       acc.answerText += piece.answer;
+      acc.answerChunks += 1;
       answer += piece.answer;
     } else if (piece.closed && acc.tThinkStart != null && acc.tThinkEnd == null) {
       acc.tThinkEnd = now;
@@ -406,12 +450,14 @@ async function readSse(
       const now = performance.now();
       if (piece.thinking) {
         noteThinking(acc, now, piece.thinking);
+        acc.thinkingChunks += 1;
         onDelta?.({ thinking: piece.thinking });
       }
       if (piece.answer) {
         noteFirst(acc, now);
         if (acc.tThinkStart != null && acc.tThinkEnd == null) acc.tThinkEnd = now;
         acc.answerText += piece.answer;
+        acc.answerChunks += 1;
         acc.rawContent += piece.answer;
         onDelta?.({ answer: piece.answer });
       }
@@ -624,11 +670,68 @@ export async function runChat(opts: RunChatOptions): Promise<ChatRunOutput> {
   const sampler = await startProcessMemorySampler(opts.model.baseUrl, opts.model.isLocal);
   const tStart = performance.now();
   const acc = createAccum(tStart);
+  let cachedThinkingLen = 0;
+  let cachedThinkingBpe = 0;
+  let cachedAnswerLen = 0;
+  let cachedAnswerBpe = 0;
+  const estimateCached = () => {
+    if (acc.thinkingText.length !== cachedThinkingLen) {
+      cachedThinkingLen = acc.thinkingText.length;
+      cachedThinkingBpe = estimateBpeTokens(acc.thinkingText);
+    }
+    if (acc.answerText.length !== cachedAnswerLen) {
+      cachedAnswerLen = acc.answerText.length;
+      cachedAnswerBpe = estimateBpeTokens(acc.answerText);
+    }
+    return {
+      estimatedThinkingTokens: resolveStreamTokens(acc.thinkingText, acc.thinkingChunks, cachedThinkingBpe),
+      estimatedAnswerTokens: resolveStreamTokens(acc.answerText, acc.answerChunks, cachedAnswerBpe),
+    };
+  };
+  let metricsTimer: ReturnType<typeof setInterval> | null = null;
+  let metricsClosed = false;
+  const emitLiveMetrics = () => {
+    if (metricsClosed || !opts.onMetrics) return;
+    const mem = sampler.snapshot();
+    const { estimatedThinkingTokens, estimatedAnswerTokens } = estimateCached();
+    opts.onMetrics(
+      buildMetrics({
+        tStart: acc.tStart,
+        tFirst: acc.tFirst,
+        tThinkStart: acc.tThinkStart,
+        tThinkEnd: acc.tThinkEnd,
+        tEnd: performance.now(),
+        estimatedPromptTokens: 0,
+        thinkingText: acc.thinkingText,
+        answerText: acc.answerText,
+        estimatedThinkingTokens,
+        estimatedAnswerTokens,
+        usage: acc.usage,
+        processMemoryMb: mem.processMemoryMb,
+        processMemoryDeltaMb: mem.processMemoryDeltaMb,
+        processMemoryBaselineMb: mem.processMemoryBaselineMb,
+        processMemorySource: mem.processMemorySource,
+        live: true,
+      }),
+    );
+  };
+  const stopLiveMetrics = () => {
+    metricsClosed = true;
+    if (metricsTimer) {
+      clearInterval(metricsTimer);
+      metricsTimer = null;
+    }
+  };
+  if (opts.onMetrics) {
+    metricsTimer = setInterval(emitLiveMetrics, 200);
+    metricsTimer.unref?.();
+  }
   let firstTokenNotified = false;
   const notifyFirstToken = () => {
     if (!firstTokenNotified && acc.tFirst != null) {
       firstTokenNotified = true;
       opts.onFirstToken?.(Math.max(0, Math.round(acc.tFirst - acc.tStart)));
+      emitLiveMetrics();
     }
   };
   const emitDelta: RunChatOptions["onDelta"] = (delta) => {
@@ -636,6 +739,7 @@ export async function runChat(opts: RunChatOptions): Promise<ChatRunOutput> {
     opts.onDelta?.(delta);
   };
   const finalize = async (aborted?: boolean): Promise<ChatRunOutput> => {
+    stopLiveMetrics();
     const leftover = acc.splitter.finish();
     if (leftover.thinking) {
       noteThinking(acc, performance.now(), leftover.thinking);
@@ -648,6 +752,8 @@ export async function runChat(opts: RunChatOptions): Promise<ChatRunOutput> {
     }
     const tEnd = performance.now();
     const mem: ProcessMemorySample = await sampler.stop().catch(() => ({ processMemoryMb: null, processMemoryDeltaMb: null }));
+    // buildMetrics estimates from the complete text when the upstream token total is missing.
+    const splitEstimates = Number.isFinite(acc.usage?.completion_tokens) ? estimateCached() : undefined;
     const metrics = buildMetrics({
       tStart: acc.tStart,
       tFirst: acc.tFirst,
@@ -657,6 +763,7 @@ export async function runChat(opts: RunChatOptions): Promise<ChatRunOutput> {
       estimatedPromptTokens,
       thinkingText: acc.thinkingText,
       answerText: acc.answerText,
+      ...splitEstimates,
       usage: acc.usage,
       processMemoryMb: mem.processMemoryMb,
       processMemoryDeltaMb: mem.processMemoryDeltaMb,
@@ -722,6 +829,7 @@ export async function runChat(opts: RunChatOptions): Promise<ChatRunOutput> {
 
     return await finalize(false);
   } catch (err) {
+    stopLiveMetrics();
     if ((isAbortError(err) || signal?.aborted) && opts.returnPartialOnAbort) {
       return await finalize(true);
     }

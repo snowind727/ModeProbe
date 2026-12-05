@@ -58,9 +58,12 @@ export function sumStageMetrics(list: SpeedMetrics[]): SpeedMetrics | undefined 
       ? peak : Math.max(peak ?? 0, item.processMemoryDeltaMb), null);
   const completionTokens = sum("completionTokens");
   const totalMs = sum("totalMs");
-  const decodeMs = sum("decodeMs");
+  const decodeItems = list.filter((item) => item.ttftMs != null || item.completionTokens > 0);
+  const decodeMs = decodeItems.reduce((total, item) => total + item.decodeMs, 0);
   const promptTokens = nullableSum("promptTokens");
-  const ttftSum = nullableSum("ttftMs");
+  const prefillItems = list.filter((item) => item.ttftMs != null && item.ttftMs > 0 && item.promptTokens != null && item.promptTokens > 0);
+  const prefillPromptTokens = prefillItems.reduce((total, item) => total + (item.promptTokens ?? 0), 0);
+  const prefillTtftMs = prefillItems.reduce((total, item) => total + (item.ttftMs ?? 0), 0);
   return {
     ...memory,
     processMemoryBaselineMb: baseline ?? memory.processMemoryBaselineMb,
@@ -70,8 +73,8 @@ export function sumStageMetrics(list: SpeedMetrics[]): SpeedMetrics | undefined 
     decodeMs, totalMs, promptTokens, completionTokens,
     thinkingTokens: sum("thinkingTokens"), answerTokens: sum("answerTokens"),
     tokenCountSource: list.some((item) => item.tokenCountSource === "estimated") ? "estimated" : "usage",
-    prefillTokensPerSec: promptTokens != null && ttftSum ? rate(promptTokens, ttftSum) : null,
-    decodeTokensPerSec: rate(list.reduce((total, item) => total + Math.max(0, item.completionTokens - (item.ttftMs == null ? 0 : 1)), 0), decodeMs),
+    prefillTokensPerSec: prefillPromptTokens > 0 && prefillTtftMs > 0 ? rate(prefillPromptTokens, prefillTtftMs) : null,
+    decodeTokensPerSec: rate(decodeItems.reduce((total, item) => total + Math.max(0, item.completionTokens - (item.ttftMs == null ? 0 : 1)), 0), decodeMs),
     e2eTokensPerSec: rate(completionTokens, totalMs),
   };
 }
@@ -101,10 +104,16 @@ export async function runVisualGeneration(input: RunChatOptions & {
     publish();
     const output = await runner({
       ...options, messages,
+      onFirstToken: activeStage === 0 ? options.onFirstToken : undefined,
       onDelta: (delta) => {
         stage.thinkingText += delta.thinking ?? "";
         stage.answerText += delta.answer ?? "";
         options.onDelta?.(delta);
+      },
+      onMetrics: (stageMetrics) => {
+        stage.metrics = stageMetrics;
+        const combined = sumStageMetrics([...metrics, stageMetrics]);
+        if (combined) options.onMetrics?.(combined, stageMetrics);
       },
     });
     lastOutput = output;
